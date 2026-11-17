@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Users,
   Package,
@@ -6,25 +7,19 @@ import {
   AlertTriangle,
   TrendingUp,
   DollarSign,
+  ArrowRight,
 } from 'lucide-react';
-
 import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
   Tooltip,
   ResponsiveContainer,
   PieChart,
   Pie,
   Cell,
 } from 'recharts';
-
 import api from '../../store/api/axios.js';
 import Loader from '../../components/common/Loader.jsx';
 
-const COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ef4444'];
+const COLORS = ['#0F172A', '#4F46E5', '#D97706', '#DC2626'];
 
 const AdminDashboard = () => {
   const [stats, setStats] = useState({
@@ -35,26 +30,23 @@ const AdminDashboard = () => {
     revenue: 0,
     platformFee: 0,
   });
-
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const fetchStats = async () => {
       try {
         const res = await api.get('/admin/stats');
-
-        console.log('ADMIN STATS =>', res.data);
-
+        const data = res.data.data || {};
         setStats({
-          users: res.data.data.users || 0,
-          products: res.data.data.products || 0,
-          orders: res.data.data.orders || 0,
-          disputes: res.data.data.disputes || 0,
-          revenue: res.data.data.revenue || 0,
-          platformFee: res.data.data.platformFee || 0,
+          users: data.users || 0,
+          products: data.products || 0,
+          orders: data.orders || 0,
+          disputes: data.disputes || 0,
+          revenue: data.revenue || 0,
+          platformFee: data.platformFee || 0,
         });
       } catch (error) {
-        console.error('Dashboard Error:', error);
+        console.error('Admin Dashboard Error:', error);
       } finally {
         setLoading(false);
       }
@@ -63,132 +55,230 @@ const AdminDashboard = () => {
     fetchStats();
   }, []);
 
-  const orderData = [
-    { name: 'Orders', orders: stats.orders },
-  ];
+  if (loading) return <Loader text="Loading administrative operational metrics..." fullPage={true} />;
 
-  const roleData = [
+  const disputeRate = stats.orders > 0 ? ((stats.disputes / stats.orders) * 100).toFixed(1) : '0.0';
+  const aov = stats.orders > 0 ? Math.round(stats.revenue / stats.orders) : 0;
+
+  const distributionData = [
     { name: 'Users', value: stats.users },
     { name: 'Products', value: stats.products },
     { name: 'Orders', value: stats.orders },
     { name: 'Disputes', value: stats.disputes },
-  ];
+  ].filter((d) => d.value > 0);
 
   const cards = [
     {
-      icon: Users,
-      label: 'Total Users',
-      value: stats.users,
-      color: 'bg-blue-100 text-blue-600',
-    },
-    {
-      icon: Package,
-      label: 'Active Products',
-      value: stats.products,
-      color: 'bg-purple-100 text-purple-600',
-    },
-    {
-      icon: ShoppingCart,
-      label: 'Total Orders',
-      value: stats.orders,
-      color: 'bg-green-100 text-green-600',
-    },
-    {
-      icon: AlertTriangle,
-      label: 'Open Disputes',
-      value: stats.disputes,
-      color: 'bg-red-100 text-red-600',
-    },
-    {
       icon: DollarSign,
-      label: 'Total Revenue',
-      value: `₹${stats.revenue.toLocaleString()}`,
-      color: 'bg-yellow-100 text-yellow-600',
+      label: 'Gross Platform GMV',
+      value: `₹${stats.revenue.toLocaleString('en-IN')}`,
+      desc: 'All-time captured escrow volume',
+      color: 'bg-emerald-50 text-emerald-800 border-emerald-200',
     },
     {
       icon: TrendingUp,
-      label: 'Platform Fees',
-      value: `₹${stats.platformFee.toLocaleString()}`,
-      color: 'bg-indigo-100 text-indigo-600',
+      label: 'Collected Protocol Fees (2%)',
+      value: `₹${stats.platformFee.toLocaleString('en-IN')}`,
+      desc: 'Platform revenue from settled orders',
+      color: 'bg-trust-50 text-trust-700 border-trust-200',
+    },
+    {
+      icon: ShoppingCart,
+      label: 'Total Escrow Orders',
+      value: stats.orders,
+      desc: `Avg. Transaction: ₹${aov.toLocaleString('en-IN')}`,
+      color: 'bg-slate-100 text-slate-800 border-slate-300',
+    },
+    {
+      icon: AlertTriangle,
+      label: 'Dispute Cases',
+      value: stats.disputes,
+      desc: `${disputeRate}% Dispute rate vs total volume`,
+      color: stats.disputes > 0 ? 'bg-red-50 text-red-800 border-red-200' : 'bg-slate-50 text-slate-600 border-slate-200',
+    },
+    {
+      icon: Users,
+      label: 'Total Registered Users',
+      value: stats.users,
+      desc: 'Buyers & verified merchants',
+      color: 'bg-slate-50 text-slate-700 border-slate-200',
+    },
+    {
+      icon: Package,
+      label: 'Active Listings',
+      value: stats.products,
+      desc: 'Catalog items in rotation',
+      color: 'bg-slate-50 text-slate-700 border-slate-200',
     },
   ];
 
-  if (loading) return <Loader />;
-
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold text-gray-900">
-        Admin Dashboard
-      </h1>
+    <div className="space-y-8">
 
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
-        {cards.map(({ icon: Icon, label, value, color }) => (
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-red-600" />
+            <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold">
+              Operational Workspace
+            </span>
+          </div>
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5">
+            Admin System Metrics
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            System overview, escrow liquidity metrics, and dispute arbitration pipeline.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <Link
+            to="/admin/disputes"
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-red-600 text-white rounded-xl text-xs font-semibold hover:bg-red-700 transition shadow-xs"
+          >
+            <AlertTriangle className="w-3.5 h-3.5" /> Open Dispute Queue ({stats.disputes})
+          </Link>
+        </div>
+      </div>
+
+      {/* Key Metric Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {cards.map(({ icon: Icon, label, value, desc, color }) => (
           <div
             key={label}
-            className="bg-white border border-gray-200 rounded-xl p-5"
+            className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between mb-3">
-              <p className="text-sm text-gray-500">{label}</p>
-
-              <div
-                className={`w-9 h-9 rounded-lg flex items-center justify-center ${color}`}
-              >
-                <Icon className="w-4 h-4" />
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold">
+                  {label}
+                </span>
+                <div className={`w-8 h-8 rounded-lg border flex items-center justify-center ${color}`}>
+                  <Icon className="w-4 h-4" />
+                </div>
               </div>
+              <p className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-3">
+                {value}
+              </p>
             </div>
-
-            <p className="text-2xl font-bold text-gray-900">
-              {value}
+            <p className="text-[11px] text-slate-500 mt-2 pt-2 border-t border-slate-100 font-mono">
+              {desc}
             </p>
           </div>
         ))}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-gray-200 rounded-xl p-6">
-          <h2 className="text-sm font-semibold text-gray-700 mb-4 uppercase tracking-wide">
-            Orders Overview
-          </h2>
+      {/* Operational Visualizations */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
 
-          <ResponsiveContainer width="100%" height={250}>
-            <BarChart data={orderData}>
-              <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="name" />
-              <YAxis />
-              <Tooltip />
-              <Bar dataKey="orders" fill="#6366f1" />
-            </BarChart>
-          </ResponsiveContainer>
+        {/* Platform Entities Breakdown */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-4">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono">
+            Platform Entity Distribution
+          </h3>
+
+          <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={distributionData}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={50}
+                  outerRadius={80}
+                  paddingAngle={4}
+                  dataKey="value"
+                  label={({ name, value }) => `${name}: ${value}`}
+                >
+                  {distributionData.map((entry, index) => (
+                    <Cell key={index} fill={COLORS[index % COLORS.length]} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  formatter={(value, name) => [value, name]}
+                  contentStyle={{ backgroundColor: '#0F172A', color: '#fff', borderRadius: '8px', fontSize: '12px' }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
         </div>
 
-        <div className="bg-white border border-gray-200 rounded-xl p-6">
-          <h2 className="text-sm font-semibold text-gray-700 mb-4 uppercase tracking-wide">
-            Platform Overview
-          </h2>
+        {/* Operational Quick Control Panel */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-4 flex flex-col justify-between">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono">
+              Administrative Control Centers
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Direct access to system moderation and dispute adjudication workspaces.
+            </p>
+          </div>
 
-          <ResponsiveContainer width="100%" height={250}>
-            <PieChart>
-              <Pie
-                data={roleData}
-                cx="50%"
-                cy="50%"
-                outerRadius={80}
-                dataKey="value"
-                label
-              >
-                {roleData.map((entry, index) => (
-                  <Cell
-                    key={index}
-                    fill={COLORS[index % COLORS.length]}
-                  />
-                ))}
-              </Pie>
+          <div className="space-y-3">
+            <Link
+              to="/admin/disputes"
+              className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition group"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-red-100 text-red-700 flex items-center justify-center">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 group-hover:text-red-700 transition">
+                    Dispute Arbitration Workspace
+                  </h4>
+                  <p className="text-[11px] text-slate-500">Adjudicate contested claims with Gemini AI risk assistance.</p>
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition" />
+            </Link>
 
-              <Tooltip />
-            </PieChart>
-          </ResponsiveContainer>
+            <Link
+              to="/admin/users"
+              className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition group"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 group-hover:text-trust-700 transition">
+                    User Accounts & Status Governance
+                  </h4>
+                  <p className="text-[11px] text-slate-500">Inspect user profiles, audit activity, and manage account bans.</p>
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition" />
+            </Link>
+
+            <Link
+              to="/admin/products"
+              className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition group"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-trust-100 text-trust-700 flex items-center justify-center">
+                  <Package className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 group-hover:text-trust-700 transition">
+                    Catalog Governance & Takedowns
+                  </h4>
+                  <p className="text-[11px] text-slate-500">Moderate active marketplace listings and enforce compliance.</p>
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition" />
+            </Link>
+          </div>
+
+          <div className="pt-2 text-[11px] font-mono text-slate-400 flex items-center justify-between border-t border-slate-100">
+            <span>Escrow State Machine: Enforced</span>
+            <span>Redis Payment Lock: Active</span>
+          </div>
         </div>
+
       </div>
+
     </div>
   );
 };
