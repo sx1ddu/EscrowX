@@ -21,7 +21,6 @@ import OAuthCallback      from './pages/auth/OAuthCallback.jsx';
 // Buyer Pages
 import HomePage       from './pages/buyer/HomePage.jsx';
 import ProductPage    from './pages/buyer/ProductPage.jsx';
-//import CartPage       from './pages/buyer/CartPage.jsx';
 import OrdersPage     from './pages/buyer/OrdersPage.jsx';
 import OrderDetailPage from './pages/buyer/OrderDetailPage.jsx';
 import ProfilePage    from './pages/buyer/ProfilePage.jsx';
@@ -46,17 +45,21 @@ import RoleRoute        from './components/auth/RoleRoute.jsx';
 
 function App() {
   const dispatch = useDispatch();
-  const { user } = useSelector(state => state.auth);
+  const { user } = useSelector((state) => state.auth);
   useSocket(user);
 
-  // Restore user session on mount
+  // Restore user session on mount if token is present
   useEffect(() => {
     const restoreSession = async () => {
-      
+      const token = localStorage.getItem('accessToken');
+      if (!token) return;
+
       try {
         const { data } = await api.get('/users/me');
-        dispatch(setUser(data.data.user));
-      } catch{
+        if (data.data?.user) {
+          dispatch(setUser(data.data.user));
+        }
+      } catch {
         localStorage.removeItem('accessToken');
       }
     };
@@ -65,9 +68,35 @@ function App() {
 
   return (
     <BrowserRouter>
-      <Toaster position="top-right" toastOptions={{ duration: 3000 }} />
+      <Toaster
+        position="top-right"
+        toastOptions={{
+          duration: 3500,
+          style: {
+            background: '#0F172A',
+            color: '#F8FAFC',
+            border: '1px solid #334155',
+            borderRadius: '12px',
+            fontSize: '12px',
+            fontFamily: 'Inter, sans-serif',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+          },
+          success: {
+            iconTheme: {
+              primary: '#10B981',
+              secondary: '#0F172A',
+            },
+          },
+          error: {
+            iconTheme: {
+              primary: '#EF4444',
+              secondary: '#0F172A',
+            },
+          },
+        }}
+      />
       <Routes>
-        {/* Auth */}
+        {/* Auth Routes */}
         <Route path="/login"           element={<LoginPage />} />
         <Route path="/register"        element={<RegisterPage />} />
         <Route path="/verify-otp"      element={<VerifyOTPPage />} />
@@ -75,7 +104,7 @@ function App() {
         <Route path="/reset-password"  element={<ResetPasswordPage />} />
         <Route path="/auth/callback"   element={<OAuthCallback />} />
 
-        {/* Public routes with main layout */}
+        {/* Public Catalog Routes with MainLayout */}
         <Route element={<MainLayout />}>
           <Route path="/"             element={<HomePage />} />
           <Route path="/products/:id" element={<ProductPage />} />
@@ -85,14 +114,13 @@ function App() {
         <Route element={<ProtectedRoute><MainLayout /></ProtectedRoute>}>
           <Route path="/orders"        element={<OrdersPage />} />
           <Route path="/orders/:id"    element={<OrderDetailPage />} />
-          {/* //<Route path="/cart"          element={<CartPage />} /> */}
           <Route path="/chat"          element={<ChatPage />} />
           <Route path="/chat/:chatId"  element={<ChatPage />} />
           <Route path="/profile"       element={<ProfilePage />} />
         </Route>
 
-        {/* Seller Routes */}
-        <Route element={<RoleRoute roles={['seller','admin']}><DashboardLayout /></RoleRoute>}>
+        {/* Protected Seller Routes with DashboardLayout */}
+        <Route element={<RoleRoute roles={['seller', 'admin']}><DashboardLayout /></RoleRoute>}>
           <Route path="/seller"              element={<SellerDashboard />} />
           <Route path="/seller/listings"     element={<MyListings />} />
           <Route path="/seller/listings/new" element={<CreateProduct />} />
@@ -100,7 +128,7 @@ function App() {
           <Route path="/seller/wallet"       element={<WalletPage />} />
         </Route>
 
-        {/* Admin Routes */}
+        {/* Protected Admin Routes with DashboardLayout */}
         <Route element={<RoleRoute roles={['admin']}><DashboardLayout /></RoleRoute>}>
           <Route path="/admin"           element={<AdminDashboard />} />
           <Route path="/admin/users"     element={<AdminUsers />} />
@@ -108,6 +136,7 @@ function App() {
           <Route path="/admin/products"  element={<AdminProducts />} />
         </Route>
 
+        {/* Fallback route */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
