@@ -36,3 +36,29 @@ describe('TC-LOG-01 Structured Logger Redaction', () => {
     assert.equal(out.safe, 'ok');
   });
 });
+
+describe('QA-37 Logger actually delivers records to transports', () => {
+  it('writes redacted records (the redaction step must keep winston level/message symbols)', async () => {
+    const { Writable } = await import('node:stream');
+    const winston = (await import('winston')).default;
+    const { default: logger } = await import('../../src/utils/logger.js');
+    const lines = [];
+    const sink = new Writable({
+      write(chunk, _enc, cb) {
+        lines.push(String(chunk));
+        cb();
+      },
+    });
+    const transport = new winston.transports.Stream({ stream: sink });
+    logger.add(transport);
+    try {
+      logger.error('delivery check', { password: 'hunter2' });
+      await new Promise((r) => setImmediate(r));
+    } finally {
+      logger.remove(transport);
+    }
+    assert.equal(lines.length, 1, 'the record reached the transport');
+    assert.match(lines[0], /delivery check/);
+    assert.doesNotMatch(lines[0], /hunter2/);
+  });
+});

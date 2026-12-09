@@ -184,10 +184,13 @@ describe('T3.8 Database Migrations M-00..M-14 on Seeded v1 Fixture (TC-MIG-01..1
       assert.equal(await db.collection('products').countDocuments({ priceInPaise: { $exists: true } }), 0);
 
       // Apply + verify step by step (M-00 through M-13) respecting verified dependencies
+      const backupPath = path.join(tmpReports, 'backup.archive');
+      fs.writeFileSync(backupPath, 'mongodump-archive-placeholder');
       const cutoverCtx = await createMigrationContext({
         mongoose,
         reportsDir: tmpReports,
-        options: { acceptSubpaise: false },
+        // soakDays 0: the test cannot wait 7 days between cutover and cleanup.
+        options: { acceptSubpaise: false, backupPath, soakDays: 0 },
       });
       for (const mig of ALL_MIGRATIONS.filter((m) => m.id !== 'M-14')) {
         await runMigration(mig, 'apply', cutoverCtx);
