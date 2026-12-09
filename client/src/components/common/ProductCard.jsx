@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom';
 import { MapPin, Star, ShieldCheck } from 'lucide-react';
+import { formatPaise } from '../../utils/money.js';
 
 const ProductCard = ({ product }) => {
-  const price = Number(product.price || 0);
+  const priceInPaise = Number(product.priceInPaise ?? (product.price != null ? Math.round(Number(product.price) * 100) : 0));
   const rating = Number(product.seller?.rating?.average || 0);
   const reviewsCount = product.seller?.rating?.count || 0;
   const condition = product.condition || 'good';
@@ -72,7 +73,7 @@ const ProductCard = ({ product }) => {
           <div>
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-medium">Price</span>
             <p className="text-lg font-bold text-slate-900 font-mono tabular-nums leading-none mt-0.5">
-              ₹{price.toLocaleString('en-IN')}
+              {formatPaise(priceInPaise)}
             </p>
           </div>
 

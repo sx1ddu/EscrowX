@@ -1,20 +1,17 @@
 import { useSelector } from 'react-redux';
 import { Navigate, useLocation } from 'react-router-dom';
+import Loader from '../common/Loader.jsx';
 
 const ProtectedRoute = ({ children }) => {
-  const { isAuthenticated } = useSelector(state => state.auth);
+  const { user, sessionStatus } = useSelector((state) => state.session);
   const location = useLocation();
 
-  const hasToken = !!localStorage.getItem('accessToken');
+  if (sessionStatus === 'booting') {
+    return <Loader fullPage text="Restoring session..." />;
+  }
 
-  if (!isAuthenticated && !hasToken) {
-    return (
-      <Navigate
-        to="/login"
-        state={{ from: location }}
-        replace
-      />
-    );
+  if (sessionStatus !== 'authenticated' || !user) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
   return children;
