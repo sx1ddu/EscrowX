@@ -1,16 +1,33 @@
-import 'dotenv/config';
+import './loadEnv.js';
 import passport from 'passport';
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
 import { Strategy as GitHubStrategy } from 'passport-github2';
 import { linkOrCreateOAuthUser } from '../services/auth.service.js';
 
-if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+// Public base URL of this API; OAuth providers redirect back to it.
+const API_BASE_URL = (
+  process.env.SERVER_URL ||
+  process.env.BACKEND_URL ||
+  'http://localhost:5000'
+).replace(/\/$/, '');
+
+export function isOAuthProviderConfigured(provider) {
+  if (provider === 'google') {
+    return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  }
+  if (provider === 'github') {
+    return Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
+  }
+  return false;
+}
+
+if (isOAuthProviderConfigured('google')) {
   passport.use(
     new GoogleStrategy(
       {
         clientID: process.env.GOOGLE_CLIENT_ID,
         clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-        callbackURL: `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/auth/google/callback`,
+        callbackURL: `${API_BASE_URL}/api/auth/google/callback`,
       },
       async (_accessToken, _refreshToken, profile, done) => {
         try {
@@ -34,13 +51,13 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
   );
 }
 
-if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
+if (isOAuthProviderConfigured('github')) {
   passport.use(
     new GitHubStrategy(
       {
         clientID: process.env.GITHUB_CLIENT_ID,
         clientSecret: process.env.GITHUB_CLIENT_SECRET,
-        callbackURL: `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/auth/github/callback`,
+        callbackURL: `${API_BASE_URL}/api/auth/github/callback`,
         scope: ['user:email'],
         allRawEmails: true,
       },

@@ -61,6 +61,13 @@ export function redact(value, seen = new WeakSet()) {
 const injectContextAndRedact = winston.format((info) => {
   const ctx = getRequestContext();
   const redacted = redact(info);
+  // redact() builds a plain copy from Object.entries(), which skips symbol keys.
+  // Winston stores the level and the formatted message under Symbol.for('level')
+  // and Symbol.for('message'); without them every transport drops the record,
+  // which silently disabled all logging. Copy the symbols across.
+  for (const sym of Object.getOwnPropertySymbols(info)) {
+    redacted[sym] = info[sym];
+  }
   if (ctx.requestId && !redacted.requestId) redacted.requestId = ctx.requestId;
   if (ctx.actorId && !redacted.actorId) redacted.actorId = ctx.actorId;
   return redacted;

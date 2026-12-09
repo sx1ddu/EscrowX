@@ -19,18 +19,12 @@ export const generateAccessToken = (userIdOrPayload, role) => {
   });
 };
 
-export const generateRefreshToken = (userId) =>
-  jwt.sign({ id: userId }, process.env.JWT_REFRESH_SECRET, {
-    expiresIn: process.env.JWT_REFRESH_EXPIRES || '7d',
-  });
-
 export const verifyAccessToken = (token) =>
   jwt.verify(token, process.env.JWT_ACCESS_SECRET, {
     algorithms: ['HS256'],
+    issuer: 'escrowx-api',
+    audience: 'escrowx-web',
   });
-
-export const verifyRefreshToken = (token) =>
-  jwt.verify(token, process.env.JWT_REFRESH_SECRET);
 
 export const generateOTP = () => {
   const otp = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
@@ -38,4 +32,3 @@ export const generateOTP = () => {
   return { otp, expiresAt };
 };
 
-export const generateIdempotencyKey = () => crypto.randomUUID();

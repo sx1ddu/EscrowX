@@ -19,9 +19,9 @@ function parseBankKey(raw) {
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
-  MONGO_URI: z.string().min(1).default('mongodb://localhost:27017/escrowx'),
+  MONGO_URI: z.string().min(1).default('mongodb://127.0.0.1:27017/escrowx?replicaSet=rs0'),
   DB_NAME: z.string().default('escrowx'),
-  REDIS_URL: z.string().default('redis://localhost:6379'),
+  REDIS_URL: z.string().default('redis://127.0.0.1:6379'),
   CLIENT_URL: z.string().default('http://localhost:5173'),
   SERVER_URL: z.string().optional(),
   BACKEND_URL: z.string().optional(),
@@ -55,28 +55,72 @@ const envSchema = z.object({
   LOG_LEVEL: z.string().default('info'),
 });
 
+// Development-only fallbacks for secrets that several modules read straight
+// from process.env. Production never uses them (loadConfig rejects 'dev-' values).
+export const DEV_DEFAULT_SECRETS = Object.freeze({
+  JWT_ACCESS_SECRET: 'dev-access-secret-minimum-32-chars-0123456789',
+  OTP_PEPPER: 'dev-otp-pepper-minimum-32-chars-0123456789',
+  // Fixed key so encrypted dev data stays readable across restarts. Dev only.
+  BANK_DATA_ENCRYPTION_KEY: '6465762d62616e6b2d6b65792d646f2d6e6f742d7573652d696e2d70726f6421',
+});
+
+/**
+ * Fills missing development secrets into process.env (never in production).
+ * Returns the names that were defaulted so the caller can warn about them.
+ */
+export function applyDevelopmentDefaults(env = process.env) {
+  if (env.NODE_ENV === 'production') return [];
+  const applied = [];
+  for (const [key, value] of Object.entries(DEV_DEFAULT_SECRETS)) {
+    if (key === 'BANK_DATA_ENCRYPTION_KEY' && env.BANK_DATA_KEY) continue;
+    if (!env[key]) {
+      env[key] = value;
+      applied.push(key);
+    }
+  }
+  return applied;
+}
+
+/** Treats `KEY=` (empty) the same as an unset variable, as .env.example leaves many blank. */
+function withoutEmptyValues(env) {
+  return Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v !== ''));
+}
+
 export function loadConfig(env = process.env) {
-  const parsed = envSchema.safeParse(env);
+  const parsed = envSchema.safeParse(withoutEmptyValues(env));
   if (!parsed.success) {
     const keys = Object.keys(parsed.error.flatten().fieldErrors);
     throw new Error(`Invalid environment configuration keys: ${keys.join(', ')}`);
   }
 
   const d = parsed.data;
-  if (d.NODE_ENV === 'production') {
-    const checks = [
-      ['JWT_ACCESS_SECRET', d.JWT_ACCESS_SECRET],
-      ['OTP_PEPPER', d.OTP_PEPPER],
-    ];
-    for (const [name, val] of checks) {
-      if (!val || val.length < 32 || PLACEHOLDER_SECRETS.has(val)) {
-        throw new Error(`Production configuration failure for ${name}`);
-      }
-    }
-  }
-
   const bankRaw = d.BANK_DATA_ENCRYPTION_KEY || d.BANK_DATA_KEY;
   const bankDataKey = parseBankKey(bankRaw);
+
+  if (d.NODE_ENV === 'production') {
+    const problems = [];
+    for (const [name, val] of [
+      ['JWT_ACCESS_SECRET', d.JWT_ACCESS_SECRET],
+      ['OTP_PEPPER', d.OTP_PEPPER],
+    ]) {
+      if (!val || val.length < 32 || PLACEHOLDER_SECRETS.has(val) || val.startsWith('dev-')) {
+        problems.push(`${name} must be a unique secret of at least 32 characters`);
+      }
+    }
+    // Payments cannot be verified without these; an empty HMAC key would make
+    // webhook signatures forgeable, so production refuses to start without them.
+    for (const name of ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET']) {
+      if (!d[name] || PLACEHOLDER_SECRETS.has(d[name])) {
+        problems.push(`${name} is required in production`);
+      }
+    }
+    if (!bankDataKey) {
+      problems.push('BANK_DATA_ENCRYPTION_KEY must be a 32-byte key (64 hex chars or base64)');
+    }
+    if (problems.length > 0) {
+      throw new Error(`Production configuration failure: ${problems.join('; ')}`);
+    }
+  }
 
   return Object.freeze({
     nodeEnv: d.NODE_ENV,
@@ -129,5 +173,3 @@ export function loadConfig(env = process.env) {
   });
 }
 
-export const config = loadConfig();
-export default config;

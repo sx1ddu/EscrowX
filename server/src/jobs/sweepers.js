@@ -2,6 +2,7 @@ import * as EscrowService from '../services/escrow.service.js';
 import * as OrderService from '../services/order.service.js';
 import * as WebhookService from '../services/webhook.service.js';
 import * as RefundService from '../services/refund.service.js';
+import * as PaymentService from '../services/payment.service.js';
 import * as ReconciliationService from '../services/reconciliation.service.js';
 import * as OutboxDispatcher from './outboxDispatcher.js';
 import { enqueueOutbox } from '../services/outbox.service.js';
@@ -45,6 +46,15 @@ export async function retryPaymentEvents({ now = new Date(), limit = 50 } = {}) 
   }
 }
 
+export async function captureAuthorized({ now = new Date(), limit = 20 } = {}) {
+  try {
+    return await PaymentService.captureAuthorizedAttempts({ now, limit });
+  } catch (err) {
+    logger.error(`[Sweeper:captureAuthorized] ${err.message}`);
+    throw err;
+  }
+}
+
 export async function retryRefunds({ now = new Date(), limit = 50 } = {}) {
   try {
     const pending = await RefundService.retryPendingRefunds({ now, limit });
@@ -61,7 +71,7 @@ export async function reclaimStuckOutbox({ now = new Date(), limit = 100 } = {})
 }
 
 export async function nightlyReconciliation({ now = new Date() } = {}) {
-  const report = await ReconciliationService.runReconciliation({ now });
+  const report = await ReconciliationService.runReconciliation({ includeProvider: true });
   if (!report.ok) {
     const failedChecks = report.checks.filter((c) => !c.ok).map((c) => c.id);
     await runInTransaction(async (session) => {

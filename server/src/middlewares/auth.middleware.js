@@ -4,9 +4,12 @@ import { errorResponse } from '../utils/apiResponse.js';
 
 export const protect = async (req, res, next) => {
   try {
+    // Access tokens are accepted only from the Authorization header. Accepting
+    // them from a cookie would make every API call CSRF-able; the only cookie
+    // (the refresh token) is limited to /api/auth and checked by requireCsrf.
     const token = req.headers.authorization?.startsWith('Bearer ')
-      ? req.headers.authorization.split(' ')[1]
-      : req.cookies?.accessToken;
+      ? req.headers.authorization.slice(7).trim()
+      : null;
 
     if (!token) return errorResponse(res, 401, 'Access denied. No token provided.', 'UNAUTHORIZED');
 
@@ -37,7 +40,9 @@ export const authorize = (...roles) => (req, res, next) => {
 
 export const optionalAuth = async (req, _res, next) => {
   try {
-    const token = req.headers.authorization?.split(' ')[1];
+    const token = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7).trim()
+      : null;
     if (token) {
       const decoded = verifyAccessToken(token);
       const user = await User.findById(decoded.id).select('-password -refreshTokens -otp');
