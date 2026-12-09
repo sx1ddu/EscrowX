@@ -40,14 +40,37 @@ export const verifyOtp = createAsyncThunk(
   }
 );
 
+/**
+ * Single-flight refresh. The refresh cookie rotates on every call and the server
+ * treats a second concurrent use of the same cookie as CONCURRENT_REFRESH (409),
+ * or as token theft after the grace window. App start (AuthBootstrap), the OAuth
+ * callback page, the Axios 401 interceptor and React StrictMode's double effects
+ * can all ask for a refresh at the same moment, so they share one request.
+ */
+let inFlightRefresh = null;
+
+function refreshOnce() {
+  if (!inFlightRefresh) {
+    inFlightRefresh = api
+      .post(ENDPOINTS.AUTH.REFRESH)
+      .then(({ data }) => data.data)
+      .finally(() => {
+        inFlightRefresh = null;
+      });
+  }
+  return inFlightRefresh;
+}
+
 export const refreshSession = createAsyncThunk(
   'session/refresh',
   async (_, { rejectWithValue }) => {
     try {
-      const { data } = await api.post(ENDPOINTS.AUTH.REFRESH);
-      return data.data;
+      return await refreshOnce();
     } catch (err) {
-      return rejectWithValue(err.response?.data?.message || 'Session expired');
+      return rejectWithValue({
+        message: err.response?.data?.message || 'Session expired',
+        code: err.response?.data?.error?.code,
+      });
     }
   }
 );
@@ -142,7 +165,10 @@ const sessionSlice = createSlice({
         if (a.payload.user) s.user = a.payload.user;
         s.sessionStatus = 'authenticated';
       })
-      .addCase(refreshSession.rejected, (s) => {
+      .addCase(refreshSession.rejected, (s, a) => {
+        // Another tab/request is rotating the cookie right now: keep the current
+        // session instead of logging the user out.
+        if (a.payload?.code === 'CONCURRENT_REFRESH' && s.accessToken) return;
         s.user = null;
         s.accessToken = null;
         s.sessionStatus = 'unauthenticated';

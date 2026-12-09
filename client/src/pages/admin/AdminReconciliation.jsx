@@ -116,14 +116,16 @@ const AdminReconciliation = () => {
           <h2 className="text-sm font-bold text-slate-900">Rebuild Account Projection</h2>
         </div>
         <p className="text-xs text-slate-500">
-          Recomputes `balanceInPaise` from immutable `JournalEntry` postings for a projected account key (e.g. `seller_available:&lt;userId&gt;`).
+          Recomputes the cached balance of a seller account from the immutable journal. Only seller
+          accounts are projected: <code>liability:seller_available:&lt;sellerId&gt;</code> or{' '}
+          <code>liability:seller_payout_reserved:&lt;sellerId&gt;</code>.
         </p>
         <div className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             value={accountKey}
             onChange={(e) => setAccountKey(e.target.value)}
-            placeholder="seller_available:<userId> or escrow:<orderId>"
+            placeholder="liability:seller_available:<sellerId>"
             className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl"
           />
           <button

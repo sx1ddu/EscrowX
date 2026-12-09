@@ -8,11 +8,16 @@ export function formatDateTime(isoOrDate) {
   });
 }
 
+/**
+ * Human-readable time left until a deadline.
+ * `now` may be a Date or epoch milliseconds (DeadlineCountdown passes Date.now()).
+ */
 export function formatDeadline(isoOrDate, now = new Date()) {
   if (!isoOrDate) return '—';
   const d = new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return '—';
-  const diffMs = d.getTime() - now.getTime();
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const diffMs = d.getTime() - nowMs;
   if (diffMs <= 0) return `Expired (${formatDateTime(d)})`;
   const hours = Math.floor(diffMs / 3_600_000);
   const days = Math.floor(hours / 24);

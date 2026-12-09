@@ -101,15 +101,16 @@ const ProductPage = () => {
       createdOrderId = order?._id;
       if (!createdOrderId) throw new Error('Order creation did not return an order ID.');
 
-      const result = await startPayment({
+      await startPayment({
         orderId: createdOrderId,
         user,
         description: `Escrow Funding: ${product.title.slice(0, 30)}`,
       });
 
-      if (result.outcome === 'dismissed' || result.outcome === 'pending_confirmation') {
-        navigate(`/orders/${createdOrderId}`);
-      }
+      // Whatever happened at checkout (funded, still confirming, dismissed or
+      // failed), the order page is where the buyer can see its true status and
+      // retry payment or cancel the reservation.
+      navigate(`/orders/${createdOrderId}`);
     } catch (err) {
       toast.error(err?.response?.data?.message || err?.message || 'Failed to place order.');
       if (createdOrderId) navigate(`/orders/${createdOrderId}`);

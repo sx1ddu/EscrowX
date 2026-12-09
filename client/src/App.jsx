@@ -1,9 +1,10 @@
 import { Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import AuthBootstrap from './features/auth/AuthBootstrap.jsx';
 import { useRealtimeSocket } from './realtime/socketClient.js';
 import Loader from './components/common/Loader.jsx';
+import ErrorBoundary from './components/common/ErrorBoundary.jsx';
 
 import MainLayout from './components/layout/MainLayout.jsx';
 import DashboardLayout from './components/layout/DashboardLayout.jsx';
@@ -46,7 +47,9 @@ function RealtimeBridge() {
 }
 
 export function AppRoutes() {
+  const location = useLocation();
   return (
+    <ErrorBoundary resetKey={location.pathname}>
     <Suspense fallback={<Loader fullPage text="Loading workspace..." />}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
@@ -110,6 +113,7 @@ export function AppRoutes() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>
+    </ErrorBoundary>
   );
 }
 

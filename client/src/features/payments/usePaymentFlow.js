@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import api from '../../api/client.js';
 import { ENDPOINTS } from '../../api/endpoints.js';
@@ -10,6 +10,11 @@ export function usePaymentFlow({ onFunded, onError } = {}) {
   const [status, setStatus] = useState('idle'); // 'idle' | 'creating' | 'checkout' | 'verifying' | 'pending_confirmation' | 'funded' | 'failed'
   const [message, setMessage] = useState('');
   const pollingRef = useRef(false);
+
+  // Stop polling if the component using the hook unmounts mid-confirmation.
+  useEffect(() => () => {
+    pollingRef.current = false;
+  }, []);
 
   const pollOrderFunded = async (orderId) => {
     pollingRef.current = true;
@@ -86,9 +91,30 @@ export function usePaymentFlow({ onFunded, onError } = {}) {
               if (verifyRes.status === 202 || payload?.status === 'pending_confirmation' || payload?.status === 'awaiting_capture') {
                 setStatus('pending_confirmation');
                 setMessage('Payment received — confirming with bank...');
-                toast.loading('Confirming payment status with gateway...');
+                const toastId = toast.loading('Confirming payment status with gateway...');
                 const fundedOrder = await pollOrderFunded(orderId);
+                toast.dismiss(toastId);
+                if (!fundedOrder) {
+                  setMessage('Still confirming with the gateway. Your order page will update automatically.');
+                }
                 resolve({ pending: !fundedOrder, order: fundedOrder });
+                return;
+              }
+              // Only the backend's "funded" outcome means money is held in escrow.
+              // "refund_initiated" means the order had already closed and the
+              // captured payment is being returned: never show that as success.
+              if (payload?.status !== 'funded') {
+                const msg =
+                  payload?.status === 'refund_initiated'
+                    ? 'This order had already closed. Your payment is being refunded automatically.'
+                    : verifyRes.data?.message || 'Payment could not be applied to this order.';
+                setStatus('failed');
+                setMessage(msg);
+                toast.error(msg);
+                queryClient.invalidateQueries({ queryKey: queryKeys.orders.detail(orderId) });
+                queryClient.invalidateQueries({ queryKey: queryKeys.wallet.refunds });
+                onError?.(msg);
+                resolve({ failed: true, refundInitiated: payload?.status === 'refund_initiated', error: msg });
                 return;
               }
               setStatus('funded');

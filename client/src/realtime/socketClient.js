@@ -4,7 +4,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import toast from 'react-hot-toast';
 import { SOCKET_URL } from '../constants/index.js';
 import { addNotification } from '../store/slices/ui.slice.js';
-import { clearSession } from '../store/slices/session.slice.js';
+import { clearSession, refreshSession } from '../store/slices/session.slice.js';
 import { queryClient } from '../api/queryClient.js';
 import { queryKeys } from '../api/queryKeys.js';
 import { formatPaise } from '../utils/money.js';
@@ -15,6 +15,7 @@ export const getActiveSocket = () => activeSocket;
 export function useRealtimeSocket() {
   const dispatch = useDispatch();
   const { user, accessToken } = useSelector((s) => s.session);
+  const userId = user?._id;
   const tokenRef = useRef(accessToken);
 
   useEffect(() => {
@@ -22,7 +23,7 @@ export function useRealtimeSocket() {
   }, [accessToken]);
 
   useEffect(() => {
-    if (!user || !accessToken) return;
+    if (!userId || !accessToken) return;
 
     const socket = io(SOCKET_URL, {
       auth: (cb) => cb({ token: tokenRef.current }),
@@ -106,14 +107,24 @@ export function useRealtimeSocket() {
       queryClient.invalidateQueries({ queryKey: queryKeys.disputes.all });
     });
 
-    socket.on('NEW_MESSAGE', ({ chatId, message }) => {
+    // NEW_MESSAGE arrives twice for an open chat: the room broadcast (full
+    // message, also echoed to the sender) and the per-user notification
+    // (preview only). Both refresh the cache; only the per-user one, which is
+    // never sent to the author, raises a notification.
+    socket.on('NEW_MESSAGE', ({ chatId, preview, senderId } = {}) => {
       if (chatId) {
         queryClient.invalidateQueries({ queryKey: queryKeys.chats.messages(chatId) });
       }
       queryClient.invalidateQueries({ queryKey: queryKeys.chats.all });
-      if (message?.content) {
-        dispatch(addNotification({ type: 'chat', message: `New message: ${message.content.slice(0, 60)}` }));
+      if (preview && String(senderId) !== String(userId)) {
+        dispatch(addNotification({ type: 'chat', message: `New message: ${preview.slice(0, 60)}`, data: { chatId } }));
       }
+    });
+
+    // The server disconnects sockets when the access token expires. Refreshing
+    // the session issues a new token, which re-runs this effect and reconnects.
+    socket.on('TOKEN_EXPIRED', () => {
+      dispatch(refreshSession());
     });
 
     socket.on('SESSION_REVOKED', () => {
@@ -128,5 +139,5 @@ export function useRealtimeSocket() {
         activeSocket = null;
       }
     };
-  }, [user, accessToken, dispatch]);
+  }, [userId, accessToken, dispatch]);
 }
