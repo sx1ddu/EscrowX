@@ -1,270 +1,511 @@
-import crypto from 'crypto';
-import User from '../models/user.model.js';
-import Transaction from '../models/transaction.model.js';
-import Payout from '../models/payout.model.js';
-import logger from '../utils/logger.js';
+import crypto from 'node:crypto';
+import mongoose from 'mongoose';
+import JournalEntry from '../models/journalEntry.model.js';
+import LedgerAccount from '../models/ledgerAccount.model.js';
+import Order from '../models/order.model.js';
+import {
+  ACCOUNTS,
+  sellerAvailable,
+  sellerReserved,
+  isProjectedAccount,
+  describeAccount,
+} from './ledgerAccounts.js';
+import { journalEntrySchema } from '../validators/ledger.schemas.js';
+import { assertObjectId } from '../utils/ids.js';
+import { Errors } from '../utils/errors.js';
+import { runInTransaction } from '../db/transaction.js';
+import { writeAudit } from './audit.service.js';
 
-const generateTxnId = (prefix = 'txn') => `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-
-export class LedgerService {
-  /**
-   * Converts Rupee amounts to integer paise for storage and math.
-   */
-  static toPaise(rupees) {
-    return Math.round(Number(rupees) * 100);
-  }
-
-  /**
-   * Converts integer paise to standard Rupee format.
-   */
-  static fromPaise(paise) {
-    return Number((Number(paise) / 100).toFixed(2));
-  }
-
-  /**
-   * Records an escrow funding event when a buyer's payment is captured.
-   */
-  static async recordEscrowFunding({ order, buyerId, paymentReference, idempotencyKey }) {
-    if (idempotencyKey) {
-      const existing = await Transaction.findOne({ idempotencyKey });
-      if (existing) return existing;
-    }
-
-    const amountInPaise = Math.round(order.amount * 100);
-    const txn = await Transaction.create({
-      transactionId: generateTxnId('txn_fund'),
-      order: order._id,
-      user: buyerId,
-      type: 'escrow_funding',
-      direction: 'debit', // Funds transferred from buyer to platform escrow
-      amount: order.amount,
-      amountInPaise,
+export const entries = {
+  fund({ order, attempt, actor = { kind: 'system', job: 'recordCapture' } }) {
+    const orderId = String(order._id);
+    return {
+      idempotencyKey: `fund:${orderId}`,
+      eventType: 'FUND',
       currency: 'INR',
-      status: 'completed',
-      idempotencyKey: idempotencyKey || `fund_${order._id}`,
-      providerReference: paymentReference,
-      description: `Escrow payment held for Order #${order._id}`,
-      metadata: {
-        productId: order.product,
-        sellerId: order.seller,
-      },
-    });
-
-    logger.info(`[Ledger] Escrow funded: ${txn.transactionId} for Order #${order._id}`);
-    return txn;
-  }
-
-  /**
-   * Records release of funds to the seller upon delivery confirmation or auto-release.
-   * Atomically credits seller wallet and creates matching ledger entries.
-   */
-  static async recordEscrowRelease({ order, sellerId, idempotencyKey }) {
-    const key = idempotencyKey || `release_${order._id}`;
-    const existing = await Transaction.findOne({ idempotencyKey: key });
-    if (existing) {
-      logger.warn(`[Ledger] Escrow release duplicate detected for Order #${order._id}`);
-      return existing;
-    }
-
-    const sellerAmount = order.sellerAmount;
-    const platformFee = order.platformFee || Math.round(order.amount * 0.02);
-
-    // Atomically credit seller wallet
-    const updatedSeller = await User.findByIdAndUpdate(
-      sellerId,
-      {
-        $inc: {
-          'wallet.balance': sellerAmount,
-          totalSales: 1,
+      postings: [
+        {
+          accountKey: ACCOUNTS.PLATFORM_CASH,
+          side: 'debit',
+          amountInPaise: order.amountInPaise,
+          orderId,
         },
+        {
+          accountKey: ACCOUNTS.ESCROW,
+          side: 'credit',
+          amountInPaise: order.amountInPaise,
+          orderId,
+        },
+      ],
+      refs: {
+        orderId,
+        ...(attempt?._id ? { paymentAttemptId: String(attempt._id) } : {}),
       },
-      { new: true }
-    );
+      actor,
+      memo: `Escrow funded for order ${orderId}`,
+    };
+  },
 
-    const balanceAfter = updatedSeller?.wallet?.balance || sellerAmount;
-
-    // 1. Credit entry for seller
-    const sellerTxn = await Transaction.create({
-      transactionId: generateTxnId('txn_rel'),
-      order: order._id,
-      user: sellerId,
-      type: 'escrow_release',
-      direction: 'credit',
-      amount: sellerAmount,
-      amountInPaise: Math.round(sellerAmount * 100),
-      currency: 'INR',
-      status: 'completed',
-      balanceAfter,
-      idempotencyKey: key,
-      description: `Escrow funds released for Order #${order._id}`,
-      metadata: {
-        orderTotal: order.amount,
-        platformFeeDeducted: platformFee,
+  release({ order, actor = { kind: 'system', job: 'escrowRelease' }, memo }) {
+    const orderId = String(order._id);
+    const sellerId = String(order.seller?._id || order.seller);
+    const postings = [
+      {
+        accountKey: ACCOUNTS.ESCROW,
+        side: 'debit',
+        amountInPaise: order.amountInPaise,
+        orderId,
       },
-    });
-
-    // 2. Platform commission record
-    if (platformFee > 0) {
-      await Transaction.create({
-        transactionId: generateTxnId('txn_fee'),
-        order: order._id,
-        user: sellerId,
-        type: 'platform_fee',
-        direction: 'debit',
-        amount: platformFee,
-        amountInPaise: Math.round(platformFee * 100),
-        currency: 'INR',
-        status: 'completed',
-        idempotencyKey: `fee_${order._id}`,
-        description: `Platform fee (2%) for Order #${order._id}`,
-        metadata: { orderId: order._id },
+      {
+        accountKey: sellerAvailable(sellerId),
+        side: 'credit',
+        amountInPaise: order.sellerAmountInPaise,
+        userId: sellerId,
+        orderId,
+      },
+    ];
+    if (order.feeInPaise > 0) {
+      postings.push({
+        accountKey: ACCOUNTS.PLATFORM_FEES,
+        side: 'credit',
+        amountInPaise: order.feeInPaise,
+        orderId,
       });
     }
+    return {
+      idempotencyKey: `release:${orderId}`,
+      eventType: 'RELEASE',
+      currency: 'INR',
+      postings,
+      refs: { orderId },
+      actor,
+      memo: memo || `Escrow released for order ${orderId}`,
+    };
+  },
 
-    logger.info(`[Ledger] Escrow released: ${sellerTxn.transactionId} to Seller #${sellerId}`);
-    return sellerTxn;
+  refundDecision({ order, refund, actor = { kind: 'system', job: 'refundDecision' }, memo }) {
+    const orderId = String(order._id);
+    const refundId = String(refund._id);
+    return {
+      idempotencyKey: `refund_decision:${orderId}`,
+      eventType: 'REFUND_DECISION',
+      currency: 'INR',
+      postings: [
+        {
+          accountKey: ACCOUNTS.ESCROW,
+          side: 'debit',
+          amountInPaise: order.amountInPaise,
+          orderId,
+        },
+        {
+          accountKey: ACCOUNTS.REFUND_PAYABLE,
+          side: 'credit',
+          amountInPaise: order.amountInPaise,
+          orderId,
+          refundId,
+        },
+      ],
+      refs: { orderId, refundId },
+      actor,
+      memo: memo || `Refund decision for order ${orderId}`,
+    };
+  },
+
+  orphanCapture({ attempt, refund, amountInPaise, actor = { kind: 'system', job: 'recordCapture' } }) {
+    const refundId = String(refund._id);
+    const orderId = attempt?.order ? String(attempt.order) : undefined;
+    return {
+      idempotencyKey: `orphan_capture:${refund.razorpayPaymentId}`,
+      eventType: 'ORPHAN_CAPTURE',
+      currency: 'INR',
+      postings: [
+        {
+          accountKey: ACCOUNTS.PLATFORM_CASH,
+          side: 'debit',
+          amountInPaise,
+          ...(orderId ? { orderId } : {}),
+        },
+        {
+          accountKey: ACCOUNTS.REFUND_PAYABLE,
+          side: 'credit',
+          amountInPaise,
+          refundId,
+          ...(orderId ? { orderId } : {}),
+        },
+      ],
+      refs: {
+        refundId,
+        ...(orderId ? { orderId } : {}),
+        ...(attempt?._id ? { paymentAttemptId: String(attempt._id) } : {}),
+      },
+      actor,
+      memo: `Orphan capture refund ${refund.razorpayPaymentId}`,
+    };
+  },
+
+  refundSettled({ refund, actor = { kind: 'system', job: 'refundSettled' }, memo }) {
+    const refundId = String(refund._id);
+    const orderId = refund.order ? String(refund.order) : undefined;
+    return {
+      idempotencyKey: `refund_settled:${refundId}`,
+      eventType: 'REFUND_SETTLED',
+      currency: 'INR',
+      postings: [
+        {
+          accountKey: ACCOUNTS.REFUND_PAYABLE,
+          side: 'debit',
+          amountInPaise: refund.amountInPaise,
+          refundId,
+          ...(orderId ? { orderId } : {}),
+        },
+        {
+          accountKey: ACCOUNTS.PLATFORM_CASH,
+          side: 'credit',
+          amountInPaise: refund.amountInPaise,
+          refundId,
+        },
+      ],
+      refs: { refundId, ...(orderId ? { orderId } : {}) },
+      actor,
+      memo: memo || `Refund settled ${refundId}`,
+    };
+  },
+
+  payoutRequested({ payout, actor }) {
+    const payoutId = String(payout._id);
+    const sellerId = String(payout.seller);
+    return {
+      idempotencyKey: `payout_request:${payoutId}`,
+      eventType: 'PAYOUT_REQUESTED',
+      currency: 'INR',
+      postings: [
+        {
+          accountKey: sellerAvailable(sellerId),
+          side: 'debit',
+          amountInPaise: payout.amountInPaise,
+          userId: sellerId,
+          payoutId,
+        },
+        {
+          accountKey: sellerReserved(sellerId),
+          side: 'credit',
+          amountInPaise: payout.amountInPaise,
+          userId: sellerId,
+          payoutId,
+        },
+      ],
+      refs: { payoutId },
+      actor: actor || { kind: 'user', userId: sellerId },
+      memo: `Payout requested ${payout.payoutId}`,
+    };
+  },
+
+  payoutCompleted({ payout, actor }) {
+    const payoutId = String(payout._id);
+    const sellerId = String(payout.seller);
+    return {
+      idempotencyKey: `payout_complete:${payoutId}`,
+      eventType: 'PAYOUT_COMPLETED',
+      currency: 'INR',
+      postings: [
+        {
+          accountKey: sellerReserved(sellerId),
+          side: 'debit',
+          amountInPaise: payout.amountInPaise,
+          userId: sellerId,
+          payoutId,
+        },
+        {
+          accountKey: ACCOUNTS.PLATFORM_CASH,
+          side: 'credit',
+          amountInPaise: payout.amountInPaise,
+          payoutId,
+        },
+      ],
+      refs: { payoutId },
+      actor,
+      memo: `Payout completed ${payout.payoutId} UTR:${payout.bankReference}`,
+    };
+  },
+
+  payoutReversed({ payout, actor, memo }) {
+    const payoutId = String(payout._id);
+    const sellerId = String(payout.seller);
+    return {
+      idempotencyKey: `payout_reversal:${payoutId}`,
+      eventType: 'PAYOUT_REVERSED',
+      currency: 'INR',
+      postings: [
+        {
+          accountKey: sellerReserved(sellerId),
+          side: 'debit',
+          amountInPaise: payout.amountInPaise,
+          userId: sellerId,
+          payoutId,
+        },
+        {
+          accountKey: sellerAvailable(sellerId),
+          side: 'credit',
+          amountInPaise: payout.amountInPaise,
+          userId: sellerId,
+          payoutId,
+        },
+      ],
+      refs: { payoutId },
+      actor,
+      memo: memo || `Payout reversed ${payout.payoutId}`,
+    };
+  },
+};
+
+export async function postJournalEntry(rawEntry, session) {
+  if (!session) {
+    throw new Error('postJournalEntry requires a MongoDB session');
   }
 
-  /**
-   * Records a dispute refund to the buyer's wallet.
-   */
-  static async recordBuyerRefund({ order, buyerId, reason, idempotencyKey }) {
-    const key = idempotencyKey || `refund_${order._id}`;
-    const existing = await Transaction.findOne({ idempotencyKey: key });
-    if (existing) return existing;
+  const parsed = journalEntrySchema.safeParse(rawEntry);
+  if (!parsed.success) {
+    throw new TypeError(`Invalid journal entry: ${parsed.error.message}`);
+  }
+  const entry = parsed.data;
 
-    const refundAmount = order.amount;
+  const totalInPaise = entry.postings
+    .filter((p) => p.side === 'debit')
+    .reduce((sum, p) => sum + p.amountInPaise, 0);
 
-    // Atomically credit buyer wallet
-    const updatedBuyer = await User.findByIdAndUpdate(
-      buyerId,
-      { $inc: { 'wallet.balance': refundAmount } },
-      { new: true }
+  let created;
+  try {
+    [created] = await JournalEntry.create(
+      [
+        {
+          idempotencyKey: entry.idempotencyKey,
+          eventType: entry.eventType,
+          postings: entry.postings,
+          totalInPaise,
+          currency: entry.currency,
+          refs: entry.refs,
+          actor: entry.actor,
+          memo: entry.memo,
+        },
+      ],
+      { session }
     );
-
-    const balanceAfter = updatedBuyer?.wallet?.balance || refundAmount;
-
-    const refundTxn = await Transaction.create({
-      transactionId: generateTxnId('txn_ref'),
-      order: order._id,
-      user: buyerId,
-      type: 'buyer_refund',
-      direction: 'credit',
-      amount: refundAmount,
-      amountInPaise: Math.round(refundAmount * 100),
-      currency: 'INR',
-      status: 'completed',
-      balanceAfter,
-      idempotencyKey: key,
-      description: `Dispute refund for Order #${order._id}: ${reason || 'Admin resolution'}`,
-      metadata: { orderId: order._id, reason },
-    });
-
-    logger.info(`[Ledger] Buyer refunded: ${refundTxn.transactionId} for Order #${order._id}`);
-    return refundTxn;
+  } catch (err) {
+    if (err?.code === 11000) {
+      const existing = await JournalEntry.findOne({ idempotencyKey: entry.idempotencyKey }).lean();
+      throw Errors.conflict('DUPLICATE_REQUEST', 'Duplicate financial journal entry', {
+        existingEntryId: existing?._id?.toString(),
+      });
+    }
+    throw err;
   }
 
-  /**
-   * Creates a payout request and atomically debits seller wallet balance.
-   */
-  static async requestPayout({ sellerId, amount, bankAccount, idempotencyKey }) {
-    const key = idempotencyKey || `payout_req_${Date.now()}`;
-    if (idempotencyKey) {
-      const existing = await Payout.findOne({ idempotencyKey });
-      if (existing) return { payout: existing, isDuplicate: true };
-    }
-
-    const numAmount = Number(amount);
-    if (!numAmount || numAmount < 100) {
-      throw new Error('Minimum withdrawal amount is ₹100.');
-    }
-
-    // Atomic debit ensuring balance >= requested amount
-    const updatedSeller = await User.findOneAndUpdate(
-      {
-        _id: sellerId,
-        'wallet.balance': { $gte: numAmount },
-      },
-      {
-        $inc: { 'wallet.balance': -numAmount },
-      },
-      { new: true }
-    );
-
-    if (!updatedSeller) {
-      throw new Error('Insufficient wallet balance for withdrawal.');
-    }
-
-    const payoutId = generateTxnId('po');
-    const txnId = generateTxnId('txn_po');
-
-    const txn = await Transaction.create({
-      transactionId: txnId,
-      user: sellerId,
-      type: 'seller_payout',
-      direction: 'debit',
-      amount: numAmount,
-      amountInPaise: Math.round(numAmount * 100),
-      currency: 'INR',
-      status: 'pending',
-      balanceAfter: updatedSeller.wallet.balance,
-      idempotencyKey: `payout_txn_${payoutId}`,
-      description: `Withdrawal request to bank account ending in ${bankAccount.accountNumber.slice(-4)}`,
-      metadata: {
-        accountHolderName: bankAccount.accountHolderName,
-        ifscCode: bankAccount.ifscCode,
-        bankName: bankAccount.bankName,
-      },
-    });
-
-    const payout = await Payout.create({
-      payoutId,
-      seller: sellerId,
-      amount: numAmount,
-      amountInPaise: Math.round(numAmount * 100),
-      currency: 'INR',
-      status: 'requested',
-      bankAccount,
-      idempotencyKey: key,
-      transaction: txn._id,
-    });
-
-    logger.info(`[Ledger] Payout requested: ${payout.payoutId} for ₹${numAmount} by Seller #${sellerId}`);
-    return { payout, transaction: txn };
-  }
-
-  /**
-   * Reconciles a user's wallet balance against the immutable ledger entries.
-   */
-  static async reconcileUserBalance(userId) {
-    const user = await User.findById(userId);
-    if (!user) throw new Error('User not found.');
-
-    const transactions = await Transaction.find({
-      user: userId,
-      status: 'completed',
-    });
-
-    let calculatedBalance = 0;
-    for (const t of transactions) {
-      if (t.type === 'escrow_release' || t.type === 'buyer_refund' || t.type === 'payout_reversal') {
-        calculatedBalance += t.amount;
-      } else if (t.type === 'seller_payout') {
-        calculatedBalance -= t.amount;
+  for (const p of entry.postings) {
+    if (!isProjectedAccount(p.accountKey)) continue;
+    const desc = describeAccount(p.accountKey);
+    if (p.side === 'credit') {
+      await LedgerAccount.updateOne(
+        { key: p.accountKey },
+        {
+          $inc: { balanceInPaise: p.amountInPaise, version: 1 },
+          $setOnInsert: {
+            key: p.accountKey,
+            type: desc.type,
+            normalSide: desc.normalSide,
+            projected: true,
+            ownerUser: desc.ownerUser,
+          },
+        },
+        { upsert: true, session }
+      );
+    } else {
+      const res = await LedgerAccount.updateOne(
+        { key: p.accountKey, balanceInPaise: { $gte: p.amountInPaise } },
+        { $inc: { balanceInPaise: -p.amountInPaise, version: 1 } },
+        { session }
+      );
+      if (res.matchedCount === 0) {
+        throw Errors.conflict(
+          'INSUFFICIENT_BALANCE',
+          'Insufficient balance in seller ledger account'
+        );
       }
     }
-
-    const currentBalance = user.wallet?.balance || 0;
-    const isReconciled = currentBalance === calculatedBalance;
-
-    return {
-      userId,
-      currentBalance,
-      calculatedBalance,
-      isReconciled,
-      discrepancy: currentBalance - calculatedBalance,
-    };
   }
+
+  return created;
 }
 
-export default LedgerService;
+export async function getWallet(userId) {
+  const id = assertObjectId(userId, 'userId');
+  const avKey = sellerAvailable(id);
+  const resKey = sellerReserved(id);
+
+  const [accounts, escrowAgg] = await Promise.all([
+    LedgerAccount.find({ key: { $in: [avKey, resKey] } }).lean(),
+    Order.aggregate([
+      {
+        $match: {
+          seller: new mongoose.Types.ObjectId(id),
+          escrowStatus: { $in: ['funded', 'delivered', 'disputed'] },
+        },
+      },
+      { $group: { _id: null, total: { $sum: '$sellerAmountInPaise' } } },
+    ]),
+  ]);
+
+  const byKey = new Map(accounts.map((a) => [a.key, a.balanceInPaise]));
+  return {
+    availableInPaise: byKey.get(avKey) || 0,
+    reservedInPaise: byKey.get(resKey) || 0,
+    inEscrowInPaise: escrowAgg[0]?.total || 0,
+    currency: 'INR',
+  };
+}
+
+export async function getStatement({ userId, cursor, limit = 20 }) {
+  const id = assertObjectId(userId, 'userId');
+  const avKey = sellerAvailable(id);
+  const resKey = sellerReserved(id);
+  const userKeys = new Set([avKey, resKey]);
+
+  const filter = { 'postings.accountKey': { $in: [avKey, resKey] } };
+  if (cursor) {
+    assertObjectId(cursor, 'cursor');
+    filter._id = { $lt: cursor };
+  }
+
+  const rows = await JournalEntry.find(filter)
+    .sort({ _id: -1 })
+    .limit(limit + 1)
+    .lean();
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore ? String(pageRows[pageRows.length - 1]._id) : null;
+
+  const items = [];
+  for (const entry of pageRows) {
+    for (const p of entry.postings) {
+      if (userKeys.has(p.accountKey)) {
+        items.push({
+          entryId: String(entry._id),
+          eventType: entry.eventType,
+          accountKey: p.accountKey,
+          side: p.side,
+          amountInPaise: p.amountInPaise,
+          orderId: p.orderId ? String(p.orderId) : undefined,
+          payoutId: p.payoutId ? String(p.payoutId) : undefined,
+          createdAt: entry.createdAt,
+          memo: entry.memo,
+        });
+      }
+    }
+  }
+
+  return { items, nextCursor };
+}
+
+export async function getAccountBalance(accountKey) {
+  const desc = describeAccount(accountKey);
+  if (desc.projected) {
+    const doc = await LedgerAccount.findOne({ key: accountKey }).lean();
+    return doc?.balanceInPaise || 0;
+  }
+
+  const agg = await JournalEntry.aggregate([
+    { $unwind: '$postings' },
+    { $match: { 'postings.accountKey': accountKey } },
+    {
+      $group: {
+        _id: '$postings.side',
+        total: { $sum: '$postings.amountInPaise' },
+      },
+    },
+  ]);
+
+  let debits = 0;
+  let credits = 0;
+  for (const row of agg) {
+    if (row._id === 'debit') debits = row.total;
+    else if (row._id === 'credit') credits = row.total;
+  }
+  return desc.normalSide === 'debit' ? debits - credits : credits - debits;
+}
+
+export async function postCorrection({ originalEntryId, adjustment, adminId, reason }) {
+  assertObjectId(originalEntryId, 'originalEntryId');
+  assertObjectId(adminId, 'adminId');
+  if (!reason || reason.trim().length < 20) {
+    throw Errors.validation({
+      fieldErrors: { reason: ['Correction reason must be at least 20 characters'] },
+    });
+  }
+
+  return runInTransaction(async (session) => {
+    const orig = await JournalEntry.findById(originalEntryId).session(session).lean();
+    if (!orig) {
+      throw Errors.notFound('JournalEntry');
+    }
+
+    const reversalPostings = orig.postings.map((p) => ({
+      accountKey: p.accountKey,
+      side: p.side === 'debit' ? 'credit' : 'debit',
+      amountInPaise: p.amountInPaise,
+      ...(p.userId ? { userId: String(p.userId) } : {}),
+      ...(p.orderId ? { orderId: String(p.orderId) } : {}),
+      ...(p.refundId ? { refundId: String(p.refundId) } : {}),
+      ...(p.payoutId ? { payoutId: String(p.payoutId) } : {}),
+    }));
+
+    const reversalEntry = await postJournalEntry(
+      {
+        idempotencyKey: `reversal:${originalEntryId}`,
+        eventType: 'REVERSAL',
+        currency: 'INR',
+        postings: reversalPostings,
+        refs: { reversalOf: originalEntryId },
+        actor: { kind: 'user', userId: String(adminId) },
+        memo: `Reversal: ${reason.trim()}`.slice(0, 200),
+      },
+      session
+    );
+
+    let adjustmentEntry = null;
+    if (adjustment && Array.isArray(adjustment.postings) && adjustment.postings.length >= 2) {
+      adjustmentEntry = await postJournalEntry(
+        {
+          idempotencyKey: `adjustment:${crypto.randomUUID()}`,
+          eventType: 'ADJUSTMENT',
+          currency: 'INR',
+          postings: adjustment.postings,
+          refs: { reversalOf: originalEntryId },
+          actor: { kind: 'user', userId: String(adminId) },
+          memo: `Adjustment: ${reason.trim()}`.slice(0, 200),
+        },
+        session
+      );
+    }
+
+    await writeAudit(
+      {
+        action: 'LEDGER_CORRECTION',
+        actor: { kind: 'user', userId: String(adminId), role: 'admin' },
+        target: { type: 'journal', id: String(originalEntryId) },
+        after: { reason: reason.trim() },
+      },
+      session
+    );
+
+    return { reversalEntry, adjustmentEntry };
+  });
+}
+
+export default {
+  entries,
+  postJournalEntry,
+  getWallet,
+  getStatement,
+  getAccountBalance,
+  postCorrection,
+};
