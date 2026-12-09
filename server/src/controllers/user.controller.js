@@ -1,26 +1,32 @@
-import asyncHandler from 'express-async-handler';
-import User from '../models/user.model.js';
-import { successResponse, errorResponse } from '../utils/apiResponse.js';
+import * as UserService from '../services/user.service.js';
+import { uploadImages, deleteImages } from '../utils/upload.js';
+import { successResponse } from '../utils/apiResponse.js';
 
-// @GET /api/users/me
-export const getMe = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id);
-  successResponse(res, 200, 'User fetched.', { user: user.toPublicJSON() });
-});
+export const getMe = async (req, res) => {
+  const user = await UserService.getMe(req.user._id);
+  return successResponse(res, 200, 'User fetched.', { user });
+};
 
-// @PUT /api/users/me
-export const updateMe = asyncHandler(async (req, res) => {
-  const allowed = ['name', 'bio', 'address'];
-  const updates = {};
-  allowed.forEach(k => { if (req.body[k] !== undefined) updates[k] = req.body[k]; });
-  if (req.file) updates.avatar = req.file.path;
-  const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true });
-  successResponse(res, 200, 'Profile updated.', { user: user.toPublicJSON() });
-});
+export const updateMe = async (req, res) => {
+  const updates = { ...req.valid.body };
+  let uploadedPublicId = null;
+  if (req.file) {
+    const [uploaded] = await uploadImages([req.file], { folder: `avatars/${req.user._id}` });
+    updates.avatar = uploaded.url;
+    uploadedPublicId = uploaded.publicId;
+  }
+  try {
+    const user = await UserService.updateMe({ userId: req.user._id, updates });
+    return successResponse(res, 200, 'Profile updated.', { user });
+  } catch (err) {
+    if (uploadedPublicId) {
+      await deleteImages([uploadedPublicId]).catch(() => {});
+    }
+    throw err;
+  }
+};
 
-// @GET /api/users/:id
-export const getUserById = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id).select('name avatar rating bio totalSales createdAt');
-  if (!user) return errorResponse(res, 404, 'User not found.');
-  successResponse(res, 200, 'User fetched.', { user });
-});
+export const getUserById = async (req, res) => {
+  const user = await UserService.getPublicProfile(req.valid.params.id);
+  return successResponse(res, 200, 'User fetched.', { user });
+};

@@ -1,120 +1,80 @@
-import asyncHandler from 'express-async-handler';
-import Order from '../models/order.model.js';
-import Product from '../models/product.model.js';
-import EscrowService from '../services/escrow.service.js';
-import { successResponse, errorResponse } from '../utils/apiResponse.js';
-import { notifyUser } from '../sockets/index.js';
+import * as OrderService from '../services/order.service.js';
+import * as EscrowService from '../services/escrow.service.js';
+import { successResponse } from '../utils/apiResponse.js';
 
-// @POST /api/orders — Place order
-export const placeOrder = asyncHandler(async (req, res) => {
-  const { productId, deliveryMethod, address, notes } = req.body;
-
-  const product = await Product.findById(productId).populate('seller');
-  if (!product)              return errorResponse(res, 404, 'Product not found.');
-  if (!product.seller)       return errorResponse(res, 400, 'Product seller is no longer available.');
-  if (product.seller._id.toString() === req.user._id.toString())
-    return errorResponse(res, 400, 'Cannot buy your own product.');
-  if (product.status !== 'active') return errorResponse(res, 409, 'Product already sold.');
-
-  const claimedProduct = await Product.findOneAndUpdate(
-    { _id: productId, status: 'active' },
-    { $set: { status: 'sold' } },
-    { new: true }
-  );
-  if (!claimedProduct) return errorResponse(res, 409, 'Product already sold.');
-
-  const platformFee = Math.round(product.price * 0.02);
-  const sellerAmount = product.price - platformFee;
-
-  let order;
-  try {
-    order = await Order.create({
-      buyer:   req.user._id,
-      seller:  product.seller._id,
-      product: product._id,
-      amount:  product.price,
-      platformFee,
-      sellerAmount,
-      delivery: { method: deliveryMethod || 'shipping', address },
-      notes,
-      timeline: [{ status: 'pending', message: 'Order placed. Awaiting payment.', timestamp: new Date() }],
-    });
-  } catch (err) {
-    await Product.findByIdAndUpdate(productId, { status: 'active' });
-    throw err;
-  }
-
-  successResponse(res, 201, 'Order placed. Proceed to payment.', { order });
-});
-
-// @GET /api/orders/my — Get user orders
-export const getMyOrders = asyncHandler(async (req, res) => {
-  const { role, page = 1, limit = 10, status } = req.query;
-  const filter = role === 'seller'
-    ? { seller: req.user._id }
-    : { buyer: req.user._id };
-  if (status) filter.escrowStatus = status;
-
-  const orders = await Order.find(filter)
-    .populate('product', 'title images price')
-    .populate('buyer seller', 'name avatar email rating')
-    .sort({ createdAt: -1 })
-    .skip((page - 1) * limit)
-    .limit(parseInt(limit));
-
-  const total = await Order.countDocuments(filter);
-  successResponse(res, 200, 'Orders fetched.', {
-    orders, total, page: parseInt(page), totalPages: Math.ceil(total / limit),
+export const placeOrder = async (req, res) => {
+  const { productId, deliveryMethod, address, notes } = req.valid.body;
+  const order = await OrderService.createOrder({
+    buyerId: req.user._id,
+    productId,
+    deliveryMethod,
+    address,
+    notes,
   });
-});
+  return successResponse(res, 201, 'Order placed. Proceed to payment.', { order });
+};
 
-// @GET /api/orders/:id — Get order by ID
-export const getOrderById = asyncHandler(async (req, res) => {
-  const order = await Order.findById(req.params.id)
-    .populate('product')
-    .populate('buyer seller', 'name avatar email rating wallet');
+export const getMyOrders = async (req, res) => {
+  const { role, status, cursor, limit } = req.valid.query;
+  const result = await OrderService.listOrders({
+    userId: req.user._id,
+    role,
+    status,
+    cursor,
+    limit,
+  });
+  return successResponse(res, 200, 'Orders fetched.', {
+    orders: result.items,
+    nextCursor: result.nextCursor,
+  });
+};
 
-  if (!order) return errorResponse(res, 404, 'Order not found.');
-  const isParty = [order.buyer._id, order.seller._id]
-    .some(id => id.toString() === req.user._id.toString());
-  if (!isParty && req.user.role !== 'admin')
-    return errorResponse(res, 403, 'Access denied.');
+export const getOrderById = async (req, res) => {
+  const order = await OrderService.getOrderForParticipant({
+    orderId: req.valid.params.id,
+    userId: req.user._id,
+    role: req.user.role,
+  });
+  return successResponse(res, 200, 'Order fetched.', { order });
+};
 
-  successResponse(res, 200, 'Order fetched.', { order });
-});
-
-// @PATCH /api/orders/:id/mark-delivered — Seller marks as delivered
-export const markDelivered = asyncHandler(async (req, res) => {
-  const { trackingId } = req.body;
-  const order = await EscrowService.markDelivered({
-    orderId: req.params.id,
+export const markDelivered = async (req, res) => {
+  const { trackingId } = req.valid.body;
+  const order = await OrderService.markDelivered({
+    orderId: req.valid.params.id,
     sellerId: req.user._id,
     trackingId,
   });
+  return successResponse(res, 200, 'Order marked as delivered.', { order });
+};
 
-  successResponse(res, 200, 'Order marked as delivered.', { order });
-});
+export const cancelOrder = async (req, res) => {
+  const { reason } = req.valid.body || {};
+  const order = await OrderService.cancelOrder({
+    orderId: req.valid.params.id,
+    actorId: req.user._id,
+    reason,
+  });
+  return successResponse(res, 200, 'Order cancelled.', { order });
+};
 
-// @PATCH /api/orders/:id/cancel — Cancel order
-export const cancelOrder = asyncHandler(async (req, res) => {
-  const { reason } = req.body;
-  const order = await Order.findById(req.params.id);
-  if (!order) return errorResponse(res, 404, 'Order not found.');
+export const refundUnshipped = async (req, res) => {
+  const { order, refund } = await EscrowService.refundUnshipped({
+    orderId: req.valid.params.id,
+    buyerId: req.user._id,
+  });
+  return successResponse(res, 200, 'Refund initiated for unshipped order.', { order, refund });
+};
 
-  const isParty = [order.buyer, order.seller]
-    .some(id => id.toString() === req.user._id.toString());
-  if (!isParty) return errorResponse(res, 403, 'Access denied.');
-  if (!['pending'].includes(order.escrowStatus))
-    return errorResponse(res, 400, 'Cannot cancel after payment is made.');
-
-  order.escrowStatus       = 'cancelled';
-  order.cancellationReason = reason;
-  order.timeline.push({ status: 'cancelled', message: `Cancelled: ${reason}`, timestamp: new Date() });
-  await order.save();
-  await Product.findByIdAndUpdate(order.product, { status: 'active' });
-
-  notifyUser(order.buyer.toString(), 'ORDER_CANCELLED', { orderId: order._id, status: 'cancelled' });
-  notifyUser(order.seller.toString(), 'ORDER_CANCELLED', { orderId: order._id, status: 'cancelled' });
-
-  successResponse(res, 200, 'Order cancelled.', { order });
-});
+export const sellerCancelFunded = async (req, res) => {
+  const { reason } = req.valid.body;
+  const { order, refund } = await EscrowService.sellerCancelFunded({
+    orderId: req.valid.params.id,
+    sellerId: req.user._id,
+    reason,
+  });
+  return successResponse(res, 200, 'Order cancelled and full buyer refund initiated.', {
+    order,
+    refund,
+  });
+};

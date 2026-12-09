@@ -1,159 +1,113 @@
-import asyncHandler from 'express-async-handler';
-import User from '../models/user.model.js';
-import { generateAccessToken, generateRefreshToken, verifyRefreshToken, generateOTP } from '../utils/jwt.js';
-import { sendEmail } from '../utils/email.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
-import { getRedis } from '../config/redis.js';
+import * as authService from '../services/auth.service.js';
+import * as tokenService from '../services/token.service.js';
 
-const cookieOptions = {
-  httpOnly: true,
-  secure:   process.env.NODE_ENV === 'production',
-  sameSite: 'lax',
-  maxAge:   7 * 24 * 60 * 60 * 1000,
+const GENERIC_OTP_MESSAGE = 'If an account exists, a verification code has been sent.';
+
+function getRefreshCookieOptions() {
+  const sameSite = process.env.COOKIE_SAMESITE || 'lax';
+  const secure = sameSite === 'none' || process.env.NODE_ENV === 'production';
+  return {
+    httpOnly: true,
+    secure,
+    sameSite,
+    path: '/api/auth',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
+}
+
+export const register = async (req, res) => {
+  const { userId } = await authService.register(req.valid.body);
+  return successResponse(res, 201, 'Registration successful. Check your email for OTP.', {
+    userId,
+  });
 };
 
-// @POST /api/auth/register
-export const register = asyncHandler(async (req, res) => {
-  const { name, email, password, role } = req.body;
-
-  const existing = await User.findOne({ email });
-  if (existing) return errorResponse(res, 400, 'Email already registered.');
-
-  const { otp, expiresAt } = generateOTP();
-  const user = await User.create({
-    name, email, password,
-    role: role === 'seller' ? 'seller' : 'buyer',
-    otp: { code: otp, expiresAt },
+export const verifyOTP = async (req, res) => {
+  const { accessToken, refreshToken, user } = await authService.verifyEmail({
+    ...req.valid.body,
+    ip: req.ip,
+    userAgent: req.get('user-agent') || '',
   });
-
-  await sendEmail({ to: email, template: 'otp', data: otp });
-  successResponse(res, 201, 'Registration successful. Check your email for OTP.', {
-    userId: user._id,
+  res.cookie('refreshToken', refreshToken, getRefreshCookieOptions());
+  return successResponse(res, 200, 'Email verified successfully.', {
+    accessToken,
+    user,
   });
-});
+};
 
-// @POST /api/auth/verify-otp
-export const verifyOTP = asyncHandler(async (req, res) => {
-  const { userId, otp } = req.body;
-  const user = await User.findById(userId).select('+otp');
-  if (!user) return errorResponse(res, 404, 'User not found.');
+export const resendOTP = async (req, res) => {
+  await authService.resendOtp(req.valid.body);
+  return successResponse(res, 200, GENERIC_OTP_MESSAGE, {});
+};
 
-  if (!user.otp?.code || user.otp.code !== otp)
-    return errorResponse(res, 400, 'Invalid OTP.');
-  if (user.otp.expiresAt < new Date())
-    return errorResponse(res, 400, 'OTP expired. Request a new one.');
-
-  user.isVerified = true;
-  user.otp        = undefined;
-  await user.save();
-
-  const accessToken  = generateAccessToken(user._id, user.role);
-  const refreshToken = generateRefreshToken(user._id);
-  user.refreshTokens.push(refreshToken);
-  await user.save();
-
-  res.cookie('refreshToken', refreshToken, cookieOptions);
-  successResponse(res, 200, 'Email verified successfully.', {
-    accessToken, user: user.toPublicJSON(),
+export const login = async (req, res) => {
+  const { accessToken, refreshToken, user } = await authService.login({
+    ...req.valid.body,
+    ip: req.ip,
+    userAgent: req.get('user-agent') || '',
   });
-});
-
-// @POST /api/auth/login
-export const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
-  const user = await User.findOne({ email }).select('+password');
-  if (!user || !(await user.comparePassword(password)))
-    return errorResponse(res, 401, 'Invalid email or password.');
-  if (!user.isVerified) return errorResponse(res, 403, 'Please verify your email first.');
-  if (user.isBanned)    return errorResponse(res, 403, 'Account banned.');
-
-  const accessToken  = generateAccessToken(user._id, user.role);
-  const refreshToken = generateRefreshToken(user._id);
-
-  // Keep max 5 refresh tokens (multi-device)
-  user.refreshTokens = [...(user.refreshTokens || []).slice(-4), refreshToken];
-  await user.save();
-
-  res.cookie('refreshToken', refreshToken, cookieOptions);
-  successResponse(res, 200, 'Login successful.', {
-    accessToken, user: user.toPublicJSON(),
+  res.cookie('refreshToken', refreshToken, getRefreshCookieOptions());
+  return successResponse(res, 200, 'Login successful.', {
+    accessToken,
+    user,
   });
-});
+};
 
-// @POST /api/auth/refresh-token  — Refresh Token Rotation
-export const refreshToken = asyncHandler(async (req, res) => {
+export const refreshToken = async (req, res) => {
   const token = req.cookies?.refreshToken;
-  if (!token) return errorResponse(res, 401, 'No refresh token.');
+  if (!token) {
+    return errorResponse(res, 401, 'No refresh token.', 'UNAUTHORIZED');
+  }
 
-  let decoded;
-  try { decoded = verifyRefreshToken(token); }
-  catch { return errorResponse(res, 401, 'Invalid refresh token.'); }
+  const rotated = await tokenService.rotateRefreshToken({
+    rawToken: token,
+    ip: req.ip,
+    userAgent: req.get('user-agent') || '',
+  });
 
-  const user = await User.findById(decoded.id).select('+refreshTokens');
-  if (!user || !user.refreshTokens.includes(token))
-    return errorResponse(res, 401, 'Refresh token reuse detected. Login again.');
+  res.cookie('refreshToken', rotated.rawToken, getRefreshCookieOptions());
+  return successResponse(res, 200, 'Token refreshed.', {
+    accessToken: rotated.accessToken,
+    user: rotated.user,
+  });
+};
 
-  // Rotate: remove old, add new
-  const newRefreshToken = generateRefreshToken(user._id);
-  user.refreshTokens    = user.refreshTokens.filter(t => t !== token);
-  user.refreshTokens.push(newRefreshToken);
-  await user.save();
-
-  const newAccessToken = generateAccessToken(user._id, user.role);
-  res.cookie('refreshToken', newRefreshToken, cookieOptions);
-  successResponse(res, 200, 'Token refreshed.', { accessToken: newAccessToken });
-});
-
-// @POST /api/auth/logout
-export const logout = asyncHandler(async (req, res) => {
+export const logout = async (req, res) => {
   const token = req.cookies?.refreshToken;
   if (token) {
-    await User.findByIdAndUpdate(req.user._id, {
-      $pull: { refreshTokens: token },
-    });
+    await tokenService.revokeByRawToken(token);
   }
-  res.clearCookie('refreshToken');
-  successResponse(res, 200, 'Logged out successfully.');
-});
+  const opts = getRefreshCookieOptions();
+  res.clearCookie('refreshToken', {
+    httpOnly: opts.httpOnly,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: opts.path,
+  });
+  return res.status(204).end();
+};
 
-// @POST /api/auth/forgot-password
-export const forgotPassword = asyncHandler(async (req, res) => {
-  const { email } = req.body;
-  const user = await User.findOne({ email });
-  if (!user) return errorResponse(res, 404, 'No account with that email.');
+export const forgotPassword = async (req, res) => {
+  await authService.requestPasswordReset(req.valid.body);
+  return successResponse(res, 200, GENERIC_OTP_MESSAGE, {});
+};
 
-  const { otp, expiresAt } = generateOTP();
-  user.otp = { code: otp, expiresAt };
-  await user.save();
+export const resetPassword = async (req, res) => {
+  await authService.resetPassword(req.valid.body);
+  return successResponse(res, 200, 'Password reset successful. Please login.');
+};
 
-  await sendEmail({ to: email, template: 'otp', data: otp });
-  successResponse(res, 200, 'Reset OTP sent to your email.');
-});
-
-// @POST /api/auth/reset-password
-export const resetPassword = asyncHandler(async (req, res) => {
-  const { email, otp, newPassword } = req.body;
-  const user = await User.findOne({ email }).select('+otp');
-  if (!user) return errorResponse(res, 404, 'User not found.');
-  if (user.otp?.code !== otp || user.otp.expiresAt < new Date())
-    return errorResponse(res, 400, 'Invalid or expired OTP.');
-
-  user.password        = newPassword;
-  user.otp             = undefined;
-  user.refreshTokens   = [];
-  await user.save();
-  successResponse(res, 200, 'Password reset successful. Please login.');
-});
-
-// OAuth Callback Handler
-export const oauthCallback = asyncHandler(async (req, res) => {
-  const user         = req.user;
-  const accessToken  = generateAccessToken(user._id, user.role);
-  const refreshToken = generateRefreshToken(user._id);
-
-  user.refreshTokens = [...(user.refreshTokens || []).slice(-4), refreshToken];
-  await user.save();
-
-  res.cookie('refreshToken', refreshToken, cookieOptions);
-  res.redirect(`${process.env.OAUTH_REDIRECT_URL}?token=${accessToken}`);
-});
+export const oauthCallback = async (req, res) => {
+  const user = req.user;
+  const { rawToken } = await tokenService.issueRefreshToken({
+    userId: user._id,
+    ip: req.ip,
+    userAgent: req.get('user-agent') || '',
+  });
+  res.cookie('refreshToken', rawToken, getRefreshCookieOptions());
+  const redirectTarget =
+    process.env.OAUTH_REDIRECT_URL ||
+    `${process.env.CLIENT_URL || 'http://localhost:5173'}/auth/callback`;
+  return res.redirect(redirectTarget);
+};
