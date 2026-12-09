@@ -18,7 +18,7 @@ import {
   CheckCircle2,
   ExternalLink,
 } from 'lucide-react';
-import { logoutUser } from '../../store/slices/auth.slice.js';
+import { logoutUser } from '../../store/slices/session.slice.js';
 import { markAllRead } from '../../store/slices/ui.slice.js';
 
 const Navbar = () => {
@@ -26,7 +26,8 @@ const Navbar = () => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const { user, isAuthenticated } = useSelector((s) => s.auth);
+  const { user, sessionStatus } = useSelector((s) => s.session);
+  const isAuthenticated = sessionStatus === 'authenticated' && Boolean(user);
   const notifications = useSelector((s) => s.ui.notifications) || [];
   const unreadCount = notifications.filter((n) => !n.read).length;
 
@@ -302,14 +303,24 @@ const Navbar = () => {
                       </Link>
 
                       {isRole('buyer') && (
-                        <Link
-                          to="/orders"
-                          onClick={() => setUserMenuOpen(false)}
-                          className="flex items-center gap-2.5 px-4 py-2 hover:bg-slate-50"
-                        >
-                          <ShoppingCart className="w-3.5 h-3.5 text-slate-400" />
-                          Purchases & Escrows
-                        </Link>
+                        <>
+                          <Link
+                            to="/orders"
+                            onClick={() => setUserMenuOpen(false)}
+                            className="flex items-center gap-2.5 px-4 py-2 hover:bg-slate-50"
+                          >
+                            <ShoppingCart className="w-3.5 h-3.5 text-slate-400" />
+                            Purchases & Escrows
+                          </Link>
+                          <Link
+                            to="/refunds"
+                            onClick={() => setUserMenuOpen(false)}
+                            className="flex items-center gap-2.5 px-4 py-2 hover:bg-slate-50"
+                          >
+                            <Wallet className="w-3.5 h-3.5 text-slate-400" />
+                            My Refunds
+                          </Link>
+                        </>
                       )}
 
                       {isRole('seller') && (
@@ -424,9 +435,14 @@ const Navbar = () => {
             {isAuthenticated ? (
               <>
                 {isRole('buyer') && (
-                  <Link to="/orders" className="px-3 py-2 rounded-lg text-slate-800 hover:bg-slate-50">
-                    My Orders & Escrow
-                  </Link>
+                  <>
+                    <Link to="/orders" className="px-3 py-2 rounded-lg text-slate-800 hover:bg-slate-50">
+                      My Orders & Escrow
+                    </Link>
+                    <Link to="/refunds" className="px-3 py-2 rounded-lg text-slate-800 hover:bg-slate-50">
+                      My Refunds
+                    </Link>
+                  </>
                 )}
                 {isRole('seller') && (
                   <>

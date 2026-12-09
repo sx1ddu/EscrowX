@@ -1,255 +1,237 @@
-import { useCallback, useEffect, useState } from 'react';
-import {
-  CheckCircle2,
-  Sparkles,
-  Scale,
-} from 'lucide-react';
-import api from '../../store/api/axios.js';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, Sparkles, CheckCircle2, Play } from 'lucide-react';
+import toast from 'react-hot-toast';
+import api from '../../api/client.js';
+import { ENDPOINTS } from '../../api/endpoints.js';
+import { queryKeys } from '../../api/queryKeys.js';
+import { formatPaise } from '../../utils/money.js';
+import { formatDateTime } from '../../utils/dates.js';
 import Loader from '../../components/common/Loader.jsx';
 import Modal from '../../components/common/Modal.jsx';
-import toast from 'react-hot-toast';
+import PaginationBar from '../../components/ui/PaginationBar.jsx';
 
 const AdminDisputes = () => {
-  const [disputes, setDisputes] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState('all');
+  const qc = useQueryClient();
+  const [statusFilter, setStatusFilter] = useState('');
+  const [cursorStack, setCursorStack] = useState([]);
+  const [resolving, setResolving] = useState(null);
+  const [resolution, setResolution] = useState('buyer');
+  const [adminNotes, setAdminNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  // Adjudication modal state
-  const [adjudicatingDispute, setAdjudicatingDispute] = useState(null);
-  const [selectedResolution, setSelectedResolution] = useState('buyer');
-  const [resolving, setResolving] = useState(false);
-
-  const fetchDisputes = useCallback(() => {
-    api
-      .get('/disputes')
-      .then(({ data }) => setDisputes(data.data?.disputes || []))
-      .catch(() => setDisputes([]))
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => {
-    fetchDisputes();
-  }, [fetchDisputes]);
-
-  const openAdjudicationModal = (dispute, resolution) => {
-    setAdjudicatingDispute(dispute);
-    setSelectedResolution(resolution);
+  const currentCursor = cursorStack[cursorStack.length - 1];
+  const queryParams = {
+    limit: 20,
+    ...(statusFilter ? { status: statusFilter } : {}),
+    ...(currentCursor ? { cursor: currentCursor } : {}),
   };
 
-  const handleConfirmResolution = async () => {
-    if (!adjudicatingDispute) return;
-    setResolving(true);
+  const { data, isLoading } = useQuery({
+    queryKey: queryKeys.disputes.list(queryParams),
+    queryFn: async () => {
+      const { data: res } = await api.get(ENDPOINTS.DISPUTES.LIST, { params: queryParams });
+      return res?.data || res;
+    },
+  });
+
+  const disputes = data?.disputes || data?.items || [];
+  const nextCursor = data?.nextCursor || null;
+
+  const handleStartReview = async (id) => {
     try {
-      await api.patch(`/disputes/${adjudicatingDispute._id}/resolve`, {
-        resolution: selectedResolution,
-      });
-      toast.success(
-        selectedResolution === 'buyer'
-          ? 'Dispute resolved: Buyer refunded in full.'
-          : 'Dispute resolved: Escrow funds disbursed to seller.'
-      );
-      setAdjudicatingDispute(null);
-      fetchDisputes();
+      await api.post(ENDPOINTS.ADMIN.DISPUTE_START_REVIEW(id), {});
+      toast.success('Dispute moved to under_review.');
+      await qc.invalidateQueries({ queryKey: queryKeys.disputes.all });
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to record dispute resolution.');
-    } finally {
-      setResolving(false);
+      toast.error(err.response?.data?.message || 'Could not start review.');
     }
   };
 
-  const filteredDisputes = disputes.filter((d) => {
-    if (statusFilter === 'all') return true;
-    return d.status === statusFilter;
-  });
-
-  if (loading) return <Loader text="Loading arbitration dispute registry..." fullPage={true} />;
+  const handleResolveSubmit = async (e) => {
+    e.preventDefault();
+    if (!resolving) return;
+    if (adminNotes.trim().length < 10) {
+      toast.error('Admin notes must be at least 10 characters.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.patch(ENDPOINTS.DISPUTES.RESOLVE(resolving._id), {
+        resolution,
+        adminNotes: adminNotes.trim(),
+      });
+      toast.success(`Dispute resolved in favor of ${resolution}.`);
+      setResolving(null);
+      setAdminNotes('');
+      await qc.invalidateQueries({ queryKey: queryKeys.disputes.all });
+      await qc.invalidateQueries({ queryKey: queryKeys.admin.stats });
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Resolution failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
-
-      {/* Header */}
-      <div>
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-red-600" />
-          <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 font-bold">
-            Administrative Adjudication
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <span className="text-[10px] font-mono uppercase tracking-widest text-red-600 font-bold">
+            Arbitration Desk
           </span>
-        </div>
-        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5">
-          Escrow Dispute Queue
-        </h1>
-        <p className="text-xs text-slate-500 mt-0.5">
-          Evaluate contested claims, inspect Gemini AI risk assessments, and rule on capital disbursement.
-        </p>
-      </div>
-
-      {/* Status Filter Tabs */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
-        <div className="flex items-center gap-1.5">
-          {['all', 'open', 'resolved'].map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setStatusFilter(s)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize font-mono transition ${
-                statusFilter === s
-                  ? 'bg-slate-900 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              {s === 'all' ? 'All Disputes' : `${s} Claims`}
-            </button>
-          ))}
-          <span className="ml-auto text-xs font-mono text-slate-400">
-            {filteredDisputes.length} cases
-          </span>
-        </div>
-      </div>
-
-      {/* Dispute Cards */}
-      {filteredDisputes.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center shadow-2xs">
-          <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-3" />
-          <h3 className="text-base font-bold text-slate-900">Zero Pending Disputes</h3>
-          <p className="text-xs text-slate-500 mt-1">
-            All escrow transactions are currently proceeding normally or have completed settlement.
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5">
+            Dispute Arbitration
+          </h1>
+          <p className="text-xs text-slate-500">
+            AI risk summaries are purely advisory; only explicit admin resolution authorizes fund settlement.
           </p>
+        </div>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => {
+            setStatusFilter(e.target.value);
+            setCursorStack([]);
+          }}
+          className="px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white"
+        >
+          <option value="">All Disputes</option>
+          <option value="open">Open</option>
+          <option value="under_review">Under Review</option>
+          <option value="resolved_buyer">Resolved Buyer</option>
+          <option value="resolved_seller">Resolved Seller</option>
+        </select>
+      </div>
+
+      {isLoading ? (
+        <Loader text="Loading disputes..." />
+      ) : disputes.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-xs text-slate-500">
+          <AlertTriangle className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+          No disputes found under this filter.
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredDisputes.map((d) => {
-            const risk = d.aiRiskScore || 0;
-            const isHighRisk = risk >= 60;
-            const isMediumRisk = risk >= 30 && risk < 60;
-
-            const riskBadge = isHighRisk
-              ? 'bg-red-50 text-red-800 border-red-200'
-              : isMediumRisk
-              ? 'bg-amber-50 text-amber-800 border-amber-200'
-              : 'bg-emerald-50 text-emerald-800 border-emerald-200';
-
-            return (
-              <div
-                key={d._id}
-                className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-4"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-3 border-b border-slate-100">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold uppercase tracking-wider ${
-                        d.status === 'open' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      }`}>
-                        {d.status}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        CASE REF: #{d._id.slice(-8).toUpperCase()}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-bold text-slate-900 tracking-tight">
-                      {d.reason}
-                    </h3>
+          {disputes.map((d) => (
+            <div key={d._id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 shadow-2xs">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded bg-red-50 text-red-800 border border-red-200 text-[10px] font-mono uppercase font-semibold">
+                      {d.status}
+                    </span>
+                    <span className="text-xs font-mono text-slate-500">Reason: {d.reason}</span>
+                    {d.order?._id && (
+                      <Link to={`/orders/${d.order._id}`} className="text-xs font-mono text-trust-600 underline">
+                        Order #{String(d.order._id).slice(-8)} ({formatPaise(d.order.amountInPaise)})
+                      </Link>
+                    )}
                   </div>
-
-                  {/* AI Risk Score Pill */}
-                  <div className={`px-3 py-1.5 rounded-xl border flex items-center gap-2 font-mono text-xs ${riskBadge}`}>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Gemini AI Risk: <strong>{risk}/100</strong></span>
-                  </div>
+                  <p className="text-xs text-slate-700 mt-2">{d.description}</p>
+                  <p className="text-[11px] font-mono text-slate-400 mt-1">
+                    Raised by: {d.raisedBy?.name || 'Participant'} · {formatDateTime(d.createdAt)}
+                  </p>
                 </div>
 
-                {/* Dispute Claim Text */}
-                <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-xl text-xs text-slate-700 leading-relaxed">
-                  <strong className="block text-slate-900 font-semibold mb-1">Claimant Statement:</strong>
-                  {d.description}
-                </div>
-
-                {/* Bilateral Parties & Adjudication Controls */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
-                  <div className="flex items-center gap-4 text-xs font-mono text-slate-500">
-                    <span>
-                      Claimant: <strong className="text-slate-800">{d.raisedBy?.name || 'Buyer'}</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Respondent: <strong className="text-slate-800">{d.against?.name || 'Seller'}</strong>
-                    </span>
-                  </div>
-
+                <div className="flex items-center gap-2 flex-shrink-0">
                   {d.status === 'open' && (
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openAdjudicationModal(d, 'buyer')}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-semibold hover:bg-blue-700 transition shadow-xs flex items-center gap-1.5"
-                      >
-                        <Scale className="w-3.5 h-3.5" /> Rule Favor Buyer (Refund)
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => openAdjudicationModal(d, 'seller')}
-                        className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-semibold hover:bg-emerald-700 transition shadow-xs flex items-center gap-1.5"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Rule Favor Seller (Disburse)
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleStartReview(d._id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Play className="w-3.5 h-3.5" /> Start Review
+                    </button>
                   )}
-
-                  {d.status !== 'open' && (
-                    <span className="text-xs font-mono text-slate-400">
-                      Settlement Finalized on Ledger
-                    </span>
+                  {(d.status === 'open' || d.status === 'under_review') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResolving(d);
+                        setResolution('buyer');
+                        setAdminNotes('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-trust-700"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Arbitrate
+                    </button>
                   )}
                 </div>
               </div>
-            );
-          })}
+
+              {d.aiAssessment && (
+                <div className="p-3 rounded-xl bg-trust-50/50 border border-trust-200 text-xs space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-trust-900">
+                    <Sparkles className="w-3.5 h-3.5 text-trust-600" />
+                    AI Risk Advisory (Non-Binding)
+                    {d.aiAssessment.riskScore !== undefined && (
+                      <span className="ml-auto font-mono text-[11px]">Score: {d.aiAssessment.riskScore}/100</span>
+                    )}
+                  </div>
+                  <p className="text-trust-900/80">{d.aiAssessment.summary || d.aiAssessment.recommendation}</p>
+                </div>
+              )}
+
+              {d.adminNotes && (
+                <p className="text-xs font-mono bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-slate-700">
+                  Decision Note: {d.adminNotes}
+                </p>
+              )}
+            </div>
+          ))}
+
+          <PaginationBar
+            hasPrev={cursorStack.length > 0}
+            hasNext={Boolean(nextCursor)}
+            count={disputes.length}
+            onPrev={() => setCursorStack((s) => s.slice(0, -1))}
+            onNext={() => nextCursor && setCursorStack((s) => [...s, nextCursor])}
+          />
         </div>
       )}
 
-      {/* ── MODAL: CONFIRM ADJUDICATION ── */}
       <Modal
-        isOpen={!!adjudicatingDispute}
-        onClose={() => !resolving && setAdjudicatingDispute(null)}
-        title="Execute Dispute Adjudication"
-        subtitle={`Case #${adjudicatingDispute?._id.slice(-8).toUpperCase()}`}
+        isOpen={Boolean(resolving)}
+        onClose={() => !submitting && setResolving(null)}
+        title="Arbitrate Escrow Dispute"
+        subtitle="Human-authorized financial decision (posts refund obligation or seller release)"
       >
-        <div className="space-y-4">
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-2">
-            <p className="text-slate-700 leading-relaxed">
-              You are about to issue an immutable administrative settlement ruling favoring the{' '}
-              <strong className="uppercase font-mono text-slate-900">{selectedResolution}</strong>.
-            </p>
-            <p className="text-[11px] text-slate-500">
-              {selectedResolution === 'buyer'
-                ? '• 100% of escrow funds will be refunded back to the buyer wallet and product inventory restored.'
-                : '• Escrow funds (minus the 2% protocol fee) will be immediately released to the seller wallet.'}
-            </p>
-          </div>
-
-          <div className="flex justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => setAdjudicatingDispute(null)}
-              disabled={resolving}
-              className="px-4 py-2 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-50 transition"
+        <form onSubmit={handleResolveSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Final Resolution</label>
+            <select
+              value={resolution}
+              onChange={(e) => setResolution(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50"
             >
+              <option value="buyer">Resolve for Buyer (Refund Escrow)</option>
+              <option value="seller">Resolve for Seller (Release Escrow)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Admin Notes (min 10 characters)</label>
+            <textarea
+              rows={3}
+              required
+              minLength={10}
+              value={adminNotes}
+              onChange={(e) => setAdminNotes(e.target.value)}
+              placeholder="Document evidence reviewed and reasoning for audit trail..."
+              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setResolving(null)} className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-semibold">
               Cancel
             </button>
-            <button
-              type="submit"
-              onClick={handleConfirmResolution}
-              disabled={resolving}
-              className={`px-5 py-2 text-white rounded-xl text-xs font-semibold transition disabled:opacity-50 ${
-                selectedResolution === 'buyer' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-emerald-600 hover:bg-emerald-700'
-              }`}
-            >
-              {resolving ? 'Executing Settlement...' : `Confirm Ruling (${selectedResolution.toUpperCase()})`}
+            <button type="submit" disabled={submitting} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold">
+              {submitting ? 'Settling...' : 'Execute Resolution'}
             </button>
           </div>
-        </div>
+        </form>
       </Modal>
-
     </div>
   );
 };

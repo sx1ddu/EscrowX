@@ -5,19 +5,19 @@ import { z } from 'zod';
 import { Link, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { Shield, Lock, Mail, User, Eye, EyeOff, ArrowRight, ShieldCheck, ShoppingBag, Store } from 'lucide-react';
-import { registerUser } from '../../store/slices/auth.slice.js';
+import { registerUser } from '../../store/slices/session.slice.js';
 
 const schema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   email: z.string().email('Please enter a valid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
   role: z.enum(['buyer', 'seller']),
 });
 
 const RegisterPage = () => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { loading, error } = useSelector((state) => state.auth);
+  const { loading, error } = useSelector((state) => state.session);
   const [showPassword, setShowPassword] = useState(false);
 
   const {

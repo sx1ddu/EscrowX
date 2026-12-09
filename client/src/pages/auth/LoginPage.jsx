@@ -5,18 +5,18 @@ import { z } from 'zod';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { Shield, Lock, Mail, Eye, EyeOff, ArrowRight, ShieldCheck } from 'lucide-react';
-import { loginUser } from '../../store/slices/auth.slice.js';
+import { loginUser } from '../../store/slices/session.slice.js';
 
 const schema = z.object({
   email: z.string().email('Please enter a valid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
 });
 
 const LoginPage = () => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const location = useLocation();
-  const { loading, error } = useSelector((state) => state.auth);
+  const { loading, error } = useSelector((state) => state.session);
   const from = location.state?.from?.pathname || '/';
 
   const [showPassword, setShowPassword] = useState(false);

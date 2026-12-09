@@ -5,13 +5,13 @@ import { z } from 'zod';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Shield, ArrowLeft, KeyRound, Lock, Mail, Eye, EyeOff, ArrowRight, ShieldCheck } from 'lucide-react';
 import toast from 'react-hot-toast';
-import api from '../../store/api/axios.js';
+import api from '../../api/client.js';
 
 const schema = z
   .object({
     email: z.string().email('Please enter a valid registered email address'),
     otp: z.string().length(6, 'Verification code must be exactly 6 digits'),
-    newPassword: z.string().min(6, 'Password must be at least 6 characters'),
+    newPassword: z.string().min(8, 'Password must be at least 8 characters'),
     confirmPassword: z.string(),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {

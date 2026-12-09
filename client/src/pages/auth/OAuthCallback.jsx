@@ -2,8 +2,7 @@ import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { Shield } from 'lucide-react';
-import { setUser } from '../../store/slices/auth.slice.js';
-import api from '../../store/api/axios.js';
+import { refreshSession } from '../../store/slices/session.slice.js';
 import toast from 'react-hot-toast';
 
 const OAuthCallback = () => {
@@ -12,24 +11,27 @@ const OAuthCallback = () => {
   const dispatch = useDispatch();
 
   useEffect(() => {
-    const token = params.get('token');
-    if (token) {
-      localStorage.setItem('accessToken', token);
-      api
-        .get('/users/me')
-        .then(({ data }) => {
-          dispatch(setUser(data.data.user));
-          toast.success(`Authenticated as ${data.data.user.name}`);
-          navigate('/', { replace: true });
-        })
-        .catch(() => {
-          toast.error('Session initialization failed.');
-          navigate('/login', { replace: true });
-        });
-    } else {
-      toast.error('Authentication token not received.');
+    const errorCode = params.get('error');
+    if (errorCode) {
+      toast.error(`Sign-in failed (${errorCode}). Please try again.`);
       navigate('/login', { replace: true });
+      return;
     }
+
+    dispatch(refreshSession())
+      .then((res) => {
+        if (refreshSession.fulfilled.match(res)) {
+          toast.success(`Authenticated as ${res.payload.user?.name || 'User'}`);
+          navigate('/', { replace: true });
+        } else {
+          toast.error('Session initialization failed. Please sign in again.');
+          navigate('/login', { replace: true });
+        }
+      })
+      .catch(() => {
+        toast.error('Session initialization failed.');
+        navigate('/login', { replace: true });
+      });
   }, [dispatch, navigate, params]);
 
   return (
@@ -39,10 +41,10 @@ const OAuthCallback = () => {
           <Shield className="w-6 h-6 text-trust-300 animate-pulse" />
         </div>
         <h3 className="text-base font-bold text-slate-900 tracking-tight">
-          Verifying Identity Token
+          Verifying Session Cookie
         </h3>
         <p className="text-xs text-slate-500 mt-1">
-          Securing session handshake with EscrowX Auth Gateway...
+          Completing secure token handshake with EscrowX Auth Gateway...
         </p>
 
         <div className="mt-6 flex justify-center">

@@ -1,144 +1,140 @@
-import { useEffect } from 'react';
+import { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { useDispatch, useSelector } from 'react-redux';
 import { Toaster } from 'react-hot-toast';
-import { setUser } from './store/slices/auth.slice.js';
-import { useSocket } from './hooks/useSocket.js';
-import api from './store/api/axios.js';
+import AuthBootstrap from './features/auth/AuthBootstrap.jsx';
+import { useRealtimeSocket } from './realtime/socketClient.js';
+import Loader from './components/common/Loader.jsx';
 
-// Layout
 import MainLayout from './components/layout/MainLayout.jsx';
 import DashboardLayout from './components/layout/DashboardLayout.jsx';
+import ProtectedRoute from './components/auth/ProtectedRoute.jsx';
+import RoleRoute from './components/auth/RoleRoute.jsx';
 
-// Auth Pages
-import LoginPage          from './pages/auth/LoginPage.jsx';
-import RegisterPage       from './pages/auth/RegisterPage.jsx';
-import VerifyOTPPage      from './pages/auth/VerifyOTPPage.jsx';
-import ForgotPasswordPage from './pages/auth/ForgotPasswordPage.jsx';
-import ResetPasswordPage  from './pages/auth/ResetPasswordPage.jsx';
-import OAuthCallback      from './pages/auth/OAuthCallback.jsx';
+const LoginPage = lazy(() => import('./pages/auth/LoginPage.jsx'));
+const RegisterPage = lazy(() => import('./pages/auth/RegisterPage.jsx'));
+const VerifyOTPPage = lazy(() => import('./pages/auth/VerifyOTPPage.jsx'));
+const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage.jsx'));
+const ResetPasswordPage = lazy(() => import('./pages/auth/ResetPasswordPage.jsx'));
+const OAuthCallback = lazy(() => import('./pages/auth/OAuthCallback.jsx'));
 
-// Buyer Pages
-import HomePage       from './pages/buyer/HomePage.jsx';
-import ProductPage    from './pages/buyer/ProductPage.jsx';
-import OrdersPage     from './pages/buyer/OrdersPage.jsx';
-import OrderDetailPage from './pages/buyer/OrderDetailPage.jsx';
-import ProfilePage    from './pages/buyer/ProfilePage.jsx';
-import ChatPage       from './pages/buyer/ChatPage.jsx';
+const HomePage = lazy(() => import('./pages/buyer/HomePage.jsx'));
+const ProductPage = lazy(() => import('./pages/buyer/ProductPage.jsx'));
+const OrdersPage = lazy(() => import('./pages/buyer/OrdersPage.jsx'));
+const OrderDetailPage = lazy(() => import('./pages/buyer/OrderDetailPage.jsx'));
+const RefundsPage = lazy(() => import('./pages/buyer/RefundsPage.jsx'));
+const ProfilePage = lazy(() => import('./pages/buyer/ProfilePage.jsx'));
+const ChatPage = lazy(() => import('./pages/buyer/ChatPage.jsx'));
 
-// Seller Pages
-import SellerDashboard  from './pages/seller/SellerDashboard.jsx';
-import CreateProduct    from './pages/seller/CreateProduct.jsx';
-import MyListings       from './pages/seller/MyListings.jsx';
-import SellerOrders     from './pages/seller/SellerOrders.jsx';
-import WalletPage       from './pages/seller/WalletPage.jsx';
+const SellerDashboard = lazy(() => import('./pages/seller/SellerDashboard.jsx'));
+const CreateProduct = lazy(() => import('./pages/seller/CreateProduct.jsx'));
+const MyListings = lazy(() => import('./pages/seller/MyListings.jsx'));
+const SellerOrders = lazy(() => import('./pages/seller/SellerOrders.jsx'));
+const WalletPage = lazy(() => import('./pages/seller/WalletPage.jsx'));
 
-// Admin Pages
-import AdminDashboard   from './pages/admin/AdminDashboard.jsx';
-import AdminUsers       from './pages/admin/AdminUsers.jsx';
-import AdminDisputes    from './pages/admin/AdminDisputes.jsx';
-import AdminProducts    from './pages/admin/AdminProducts.jsx';
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard.jsx'));
+const AdminUsers = lazy(() => import('./pages/admin/AdminUsers.jsx'));
+const AdminDisputes = lazy(() => import('./pages/admin/AdminDisputes.jsx'));
+const AdminProducts = lazy(() => import('./pages/admin/AdminProducts.jsx'));
+const AdminPayouts = lazy(() => import('./pages/admin/AdminPayouts.jsx'));
+const AdminRefunds = lazy(() => import('./pages/admin/AdminRefunds.jsx'));
+const AdminReconciliation = lazy(() => import('./pages/admin/AdminReconciliation.jsx'));
+const AdminAuditLog = lazy(() => import('./pages/admin/AdminAuditLog.jsx'));
 
-// Guards
-import ProtectedRoute   from './components/auth/ProtectedRoute.jsx';
-import RoleRoute        from './components/auth/RoleRoute.jsx';
+function RealtimeBridge() {
+  useRealtimeSocket();
+  return null;
+}
 
-function App() {
-  const dispatch = useDispatch();
-  const { user } = useSelector((state) => state.auth);
-  useSocket(user);
-
-  // Restore user session on mount if token is present
-  useEffect(() => {
-    const restoreSession = async () => {
-      const token = localStorage.getItem('accessToken');
-      if (!token) return;
-
-      try {
-        const { data } = await api.get('/users/me');
-        if (data.data?.user) {
-          dispatch(setUser(data.data.user));
-        }
-      } catch {
-        localStorage.removeItem('accessToken');
-      }
-    };
-    restoreSession();
-  }, [dispatch]);
-
+export function AppRoutes() {
   return (
-    <BrowserRouter>
-      <Toaster
-        position="top-right"
-        toastOptions={{
-          duration: 3500,
-          style: {
-            background: '#0F172A',
-            color: '#F8FAFC',
-            border: '1px solid #334155',
-            borderRadius: '12px',
-            fontSize: '12px',
-            fontFamily: 'Inter, sans-serif',
-            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-          },
-          success: {
-            iconTheme: {
-              primary: '#10B981',
-              secondary: '#0F172A',
-            },
-          },
-          error: {
-            iconTheme: {
-              primary: '#EF4444',
-              secondary: '#0F172A',
-            },
-          },
-        }}
-      />
+    <Suspense fallback={<Loader fullPage text="Loading workspace..." />}>
       <Routes>
-        {/* Auth Routes */}
-        <Route path="/login"           element={<LoginPage />} />
-        <Route path="/register"        element={<RegisterPage />} />
-        <Route path="/verify-otp"      element={<VerifyOTPPage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/verify-otp" element={<VerifyOTPPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="/reset-password"  element={<ResetPasswordPage />} />
-        <Route path="/auth/callback"   element={<OAuthCallback />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/auth/callback" element={<OAuthCallback />} />
 
-        {/* Public Catalog Routes with MainLayout */}
         <Route element={<MainLayout />}>
-          <Route path="/"             element={<HomePage />} />
+          <Route path="/" element={<HomePage />} />
           <Route path="/products/:id" element={<ProductPage />} />
         </Route>
 
-        {/* Protected Buyer Routes */}
-        <Route element={<ProtectedRoute><MainLayout /></ProtectedRoute>}>
-          <Route path="/orders"        element={<OrdersPage />} />
-          <Route path="/orders/:id"    element={<OrderDetailPage />} />
-          <Route path="/chat"          element={<ChatPage />} />
-          <Route path="/chat/:chatId"  element={<ChatPage />} />
-          <Route path="/profile"       element={<ProfilePage />} />
+        <Route
+          element={
+            <ProtectedRoute>
+              <MainLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route path="/orders" element={<OrdersPage />} />
+          <Route path="/orders/:id" element={<OrderDetailPage />} />
+          <Route path="/refunds" element={<RefundsPage />} />
+          <Route path="/chat" element={<ChatPage />} />
+          <Route path="/chat/:chatId" element={<ChatPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
         </Route>
 
-        {/* Protected Seller Routes with DashboardLayout */}
-        <Route element={<RoleRoute roles={['seller', 'admin']}><DashboardLayout /></RoleRoute>}>
-          <Route path="/seller"              element={<SellerDashboard />} />
-          <Route path="/seller/listings"     element={<MyListings />} />
+        <Route
+          element={
+            <RoleRoute roles={['seller', 'admin']}>
+              <DashboardLayout />
+            </RoleRoute>
+          }
+        >
+          <Route path="/seller" element={<SellerDashboard />} />
+          <Route path="/seller/listings" element={<MyListings />} />
           <Route path="/seller/listings/new" element={<CreateProduct />} />
-          <Route path="/seller/orders"       element={<SellerOrders />} />
-          <Route path="/seller/wallet"       element={<WalletPage />} />
+          <Route path="/seller/orders" element={<SellerOrders />} />
+          <Route path="/seller/wallet" element={<WalletPage />} />
         </Route>
 
-        {/* Protected Admin Routes with DashboardLayout */}
-        <Route element={<RoleRoute roles={['admin']}><DashboardLayout /></RoleRoute>}>
-          <Route path="/admin"           element={<AdminDashboard />} />
-          <Route path="/admin/users"     element={<AdminUsers />} />
-          <Route path="/admin/disputes"  element={<AdminDisputes />} />
-          <Route path="/admin/products"  element={<AdminProducts />} />
+        <Route
+          element={
+            <RoleRoute roles={['admin']}>
+              <DashboardLayout />
+            </RoleRoute>
+          }
+        >
+          <Route path="/admin" element={<AdminDashboard />} />
+          <Route path="/admin/users" element={<AdminUsers />} />
+          <Route path="/admin/disputes" element={<AdminDisputes />} />
+          <Route path="/admin/products" element={<AdminProducts />} />
+          <Route path="/admin/payouts" element={<AdminPayouts />} />
+          <Route path="/admin/refunds" element={<AdminRefunds />} />
+          <Route path="/admin/reconciliation" element={<AdminReconciliation />} />
+          <Route path="/admin/audit-logs" element={<AdminAuditLog />} />
         </Route>
 
-        {/* Fallback route */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+    </Suspense>
+  );
+}
+
+function App() {
+  return (
+    <BrowserRouter>
+      <AuthBootstrap>
+        <RealtimeBridge />
+        <Toaster
+          position="top-right"
+          toastOptions={{
+            duration: 3500,
+            style: {
+              background: '#0F172A',
+              color: '#F8FAFC',
+              border: '1px solid #334155',
+              borderRadius: '12px',
+              fontSize: '12px',
+              fontFamily: 'Inter, sans-serif',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+            },
+          }}
+        />
+        <AppRoutes />
+      </AuthBootstrap>
     </BrowserRouter>
   );
 }

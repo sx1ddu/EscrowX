@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { Link, useNavigate } from 'react-router-dom';
 import { Shield, ArrowLeft, Mail, ArrowRight, ShieldCheck, KeyRound } from 'lucide-react';
 import toast from 'react-hot-toast';
-import api from '../../store/api/axios.js';
+import api from '../../api/client.js';
 
 const schema = z.object({
   email: z.string().email('Please enter a valid registered email address'),
@@ -29,12 +29,22 @@ const ForgotPasswordPage = () => {
     setErrorMsg('');
     try {
       const res = await api.post('/auth/forgot-password', { email: data.email });
-      toast.success(res.data?.message || 'Password reset code dispatched to your email.');
+      toast.success(
+        res.data?.message || 'If an account exists, a verification code has been sent.'
+      );
       navigate(`/reset-password?email=${encodeURIComponent(data.email)}`);
     } catch (err) {
-      const msg = err.response?.data?.message || 'Failed to dispatch reset code.';
-      setErrorMsg(msg);
-      toast.error(msg);
+      const msg =
+        err.response?.status === 429
+          ? err.response?.data?.message || 'Too many requests. Please try again later.'
+          : 'If an account exists, a verification code has been sent.';
+      if (err.response?.status === 429) {
+        setErrorMsg(msg);
+        toast.error(msg);
+      } else {
+        toast.success(msg);
+        navigate(`/reset-password?email=${encodeURIComponent(data.email)}`);
+      }
     } finally {
       setSubmitting(false);
     }

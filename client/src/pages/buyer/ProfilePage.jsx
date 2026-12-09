@@ -13,19 +13,29 @@ import {
   ArrowRight,
   Upload,
 } from 'lucide-react';
-import api from '../../store/api/axios.js';
 import toast from 'react-hot-toast';
-import { setUser } from '../../store/slices/auth.slice.js';
+import api from '../../api/client.js';
+import { ENDPOINTS } from '../../api/endpoints.js';
+import { setUser } from '../../store/slices/session.slice.js';
 import Modal from '../../components/common/Modal.jsx';
+
+function formatAddress(addr) {
+  if (!addr) return '';
+  if (typeof addr === 'string') return addr;
+  return [addr.street, addr.city, addr.state, addr.pincode].filter(Boolean).join(', ');
+}
 
 const ProfilePage = () => {
   const dispatch = useDispatch();
-  const { user } = useSelector((s) => s.auth);
+  const { user } = useSelector((s) => s.session);
 
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState(user?.name || '');
   const [bio, setBio] = useState(user?.bio || '');
-  const [address, setAddress] = useState(user?.address || '');
+  const [street, setStreet] = useState(user?.address?.street || '');
+  const [city, setCity] = useState(user?.address?.city || '');
+  const [stateVal, setStateVal] = useState(user?.address?.state || '');
+  const [pincode, setPincode] = useState(user?.address?.pincode || '');
   const [avatarFile, setAvatarFile] = useState(null);
   const [avatarPreview, setAvatarPreview] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -38,22 +48,51 @@ const ProfilePage = () => {
     }
   };
 
+  const openEditModal = () => {
+    setName(user?.name || '');
+    setBio(user?.bio || '');
+    setStreet(user?.address?.street || '');
+    setCity(user?.address?.city || '');
+    setStateVal(user?.address?.state || '');
+    setPincode(user?.address?.pincode || '');
+    setAvatarFile(null);
+    setAvatarPreview(null);
+    setIsEditing(true);
+  };
+
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     setSaving(true);
     try {
-      const formData = new FormData();
-      formData.append('name', name.trim());
-      if (bio.trim()) formData.append('bio', bio.trim());
-      if (address.trim()) formData.append('address', address.trim());
-      if (avatarFile) formData.append('avatar', avatarFile);
+      const addressObj = {
+        ...(street.trim() ? { street: street.trim() } : {}),
+        ...(city.trim() ? { city: city.trim() } : {}),
+        ...(stateVal.trim() ? { state: stateVal.trim() } : {}),
+        ...(pincode.trim() ? { pincode: pincode.trim() } : {}),
+      };
 
-      const { data } = await api.put('/users/me', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
+      let res;
+      if (avatarFile) {
+        const formData = new FormData();
+        formData.append('name', name.trim());
+        if (bio.trim()) formData.append('bio', bio.trim());
+        if (Object.keys(addressObj).length > 0) {
+          Object.entries(addressObj).forEach(([k, v]) => formData.append(`address[${k}]`, v));
+        }
+        formData.append('avatar', avatarFile);
+        res = await api.put(ENDPOINTS.USERS.ME, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+      } else {
+        res = await api.put(ENDPOINTS.USERS.ME, {
+          name: name.trim(),
+          ...(bio.trim() ? { bio: bio.trim() } : {}),
+          ...(Object.keys(addressObj).length > 0 ? { address: addressObj } : {}),
+        });
+      }
 
-      if (data.data?.user) {
-        dispatch(setUser(data.data.user));
+      if (res.data?.data?.user) {
+        dispatch(setUser(res.data.data.user));
         toast.success('Account profile updated successfully.');
         setIsEditing(false);
       }
@@ -64,19 +103,10 @@ const ProfilePage = () => {
     }
   };
 
-  const openEditModal = () => {
-    setName(user?.name || '');
-    setBio(user?.bio || '');
-    setAddress(user?.address || '');
-    setAvatarFile(null);
-    setAvatarPreview(null);
-    setIsEditing(true);
-  };
+  const displayAddress = formatAddress(user?.address);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
@@ -102,10 +132,7 @@ const ProfilePage = () => {
         </button>
       </div>
 
-      {/* Main Profile Card */}
       <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-ledger-sm space-y-6">
-
-        {/* User Identity Banner */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-5 pb-6 border-b border-slate-100">
           <div className="relative w-20 h-20 rounded-2xl bg-slate-900 text-white font-extrabold text-2xl flex items-center justify-center overflow-hidden border border-slate-800 shadow-xs flex-shrink-0">
             {user?.avatar ? (
@@ -136,14 +163,11 @@ const ProfilePage = () => {
             </div>
 
             {user?.bio && (
-              <p className="text-xs text-slate-600 mt-3 max-w-xl leading-relaxed">
-                {user.bio}
-              </p>
+              <p className="text-xs text-slate-600 mt-3 max-w-xl leading-relaxed">{user.bio}</p>
             )}
           </div>
         </div>
 
-        {/* Audit Metrics Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-2xl">
             <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-bold block">
@@ -170,9 +194,7 @@ const ProfilePage = () => {
                 {user?.totalPurchases || 0}
               </span>
             </div>
-            <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">
-              Orders placed
-            </span>
+            <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">Orders placed</span>
           </div>
 
           <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-2xl">
@@ -185,9 +207,7 @@ const ProfilePage = () => {
                 {user?.totalSales || 0}
               </span>
             </div>
-            <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">
-              Settled escrow items
-            </span>
+            <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">Settled escrow items</span>
           </div>
 
           <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-2xl">
@@ -198,34 +218,26 @@ const ProfilePage = () => {
               <Calendar className="w-4 h-4 text-slate-500" />
               <span className="text-xs font-bold text-slate-800 font-mono">
                 {user?.createdAt
-                  ? new Date(user.createdAt).toLocaleDateString('en-IN', {
-                      month: 'short',
-                      year: 'numeric',
-                    })
+                  ? new Date(user.createdAt).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
                   : 'Active'}
               </span>
             </div>
-            <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">
-              Genesis account
-            </span>
+            <span className="text-[11px] text-slate-400 mt-0.5 block font-mono">Account active</span>
           </div>
         </div>
 
-        {/* Address & Logistics Information */}
-        {user?.address && (
+        {displayAddress && (
           <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-2xl flex items-center gap-3 text-xs text-slate-700">
             <MapPin className="w-4 h-4 text-slate-400 flex-shrink-0" />
-            <span>Shipping / Registered Address: <strong>{user.address}</strong></span>
+            <span>Shipping / Registered Address: <strong>{displayAddress}</strong></span>
           </div>
         )}
       </div>
 
-      {/* Security & Cryptographic Verification Card */}
       <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-ledger-sm space-y-4">
         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono">
           Security & Access Controls
         </h3>
-
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
           <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2">
             <div className="flex items-center justify-between">
@@ -235,7 +247,7 @@ const ProfilePage = () => {
               </span>
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Password authentication and JWT refresh tokens safeguard your ledger sessions.
+              Short-lived memory access tokens with rotating HttpOnly refresh token families protect your session.
             </p>
             <Link
               to="/forgot-password"
@@ -249,17 +261,16 @@ const ProfilePage = () => {
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-900">Email Verification</span>
               <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
-                ✓ Verified
+                Verified
               </span>
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Two-factor OTP confirmations are routed to your verified inbox: {user?.email}
+              Security alerts and OTP verifications are routed to: {user?.email}
             </p>
           </div>
         </div>
       </div>
 
-      {/* ── MODAL: EDIT PROFILE ── */}
       <Modal
         isOpen={isEditing}
         onClose={() => !saving && setIsEditing(false)}
@@ -274,6 +285,8 @@ const ProfilePage = () => {
             <input
               type="text"
               required
+              minLength={2}
+              maxLength={60}
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-trust-600"
@@ -288,21 +301,39 @@ const ProfilePage = () => {
               rows={3}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
-              placeholder="Tell buyers and sellers about your experience, trade interests, or business..."
+              placeholder="Tell buyers and sellers about your trade interests or business..."
               className="w-full border border-slate-200 rounded-xl p-3 text-xs focus:outline-none focus:ring-2 focus:ring-trust-600 resize-none"
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-              Shipping / Registered Address
-            </label>
+          <div className="grid grid-cols-2 gap-2">
             <input
               type="text"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="City, State, Country"
-              className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-trust-600"
+              placeholder="Street (optional)"
+              value={street}
+              onChange={(e) => setStreet(e.target.value)}
+              className="col-span-2 border border-slate-200 rounded-xl px-3 py-2 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="City"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              className="border border-slate-200 rounded-xl px-3 py-2 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="State"
+              value={stateVal}
+              onChange={(e) => setStateVal(e.target.value)}
+              className="border border-slate-200 rounded-xl px-3 py-2 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="Pincode"
+              value={pincode}
+              onChange={(e) => setPincode(e.target.value)}
+              className="col-span-2 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono"
             />
           </div>
 
@@ -323,12 +354,7 @@ const ProfilePage = () => {
               <label className="flex items-center gap-2 px-3 py-2 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer transition">
                 <Upload className="w-3.5 h-3.5 text-slate-400" />
                 <span>Upload New Avatar</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleAvatarChange}
-                  className="sr-only"
-                />
+                <input type="file" accept="image/*" onChange={handleAvatarChange} className="sr-only" />
               </label>
             </div>
           </div>
@@ -352,7 +378,6 @@ const ProfilePage = () => {
           </div>
         </form>
       </Modal>
-
     </div>
   );
 };

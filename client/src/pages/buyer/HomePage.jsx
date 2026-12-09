@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { useDispatch, useSelector } from 'react-redux';
+import { useQuery } from '@tanstack/react-query';
 import { useSearchParams, Link } from 'react-router-dom';
 import {
   Shield,
@@ -13,7 +13,10 @@ import {
   Sparkles,
   DollarSign,
 } from 'lucide-react';
-import { fetchProducts } from '../../store/slices/product.slice.js';
+import api from '../../api/client.js';
+import { ENDPOINTS } from '../../api/endpoints.js';
+import { queryKeys } from '../../api/queryKeys.js';
+import { parseRupeesToPaise } from '../../utils/money.js';
 import ProductCard from '../../components/common/ProductCard.jsx';
 import Loader from '../../components/common/Loader.jsx';
 import EmptyState from '../../components/common/EmptyState.jsx';
@@ -24,7 +27,7 @@ const protocolSteps = [
     step: '01',
     phase: 'Capital Lock',
     title: 'Buyer Deposits Funds',
-    desc: 'Payment captured securely via Razorpay with atomic Redis mutex lock. Funds placed in isolated escrow custody.',
+    desc: 'Payment captured via Razorpay and posted atomically to an isolated double-entry escrow ledger.',
     icon: Lock,
     accent: 'text-amber-600 bg-amber-50 border-amber-200',
     tag: '100% Protected',
@@ -59,9 +62,7 @@ const protocolSteps = [
 ];
 
 const HomePage = () => {
-  const dispatch = useDispatch();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { products, loading, total, totalPages } = useSelector((s) => s.products);
   const catalogRef = useRef(null);
 
   const [page, setPage] = useState(1);
@@ -75,7 +76,7 @@ const HomePage = () => {
     condition: '',
     minPrice: '',
     maxPrice: '',
-    sort: '-createdAt',
+    sort: 'newest',
   });
 
   // Keep internal filter state in sync with URL search params
@@ -85,16 +86,32 @@ const HomePage = () => {
     }
   }, [categoryParam, filters.category]);
 
-  useEffect(() => {
-    dispatch(
-      fetchProducts({
-        ...filters,
-        search: searchQuery,
-        page,
-        limit: 12,
-      })
-    );
-  }, [dispatch, filters, page, searchQuery]);
+  const queryParams = {
+    page,
+    limit: 12,
+    sort: filters.sort,
+    ...(searchQuery ? { search: searchQuery } : {}),
+    ...(filters.category ? { category: filters.category } : {}),
+    ...(filters.condition ? { condition: filters.condition } : {}),
+    ...(filters.minPrice && parseRupeesToPaise(filters.minPrice) !== null
+      ? { minPriceInPaise: parseRupeesToPaise(filters.minPrice) }
+      : {}),
+    ...(filters.maxPrice && parseRupeesToPaise(filters.maxPrice) !== null
+      ? { maxPriceInPaise: parseRupeesToPaise(filters.maxPrice) }
+      : {}),
+  };
+
+  const { data, isLoading: loading } = useQuery({
+    queryKey: queryKeys.products.list(queryParams),
+    queryFn: async () => {
+      const { data: res } = await api.get(ENDPOINTS.PRODUCTS.LIST, { params: queryParams });
+      return res?.data || res;
+    },
+  });
+
+  const products = data?.products || [];
+  const total = data?.total ?? 0;
+  const totalPages = data?.totalPages ?? 1;
 
   const handleCategoryClick = (cat) => {
     const nextCat = filters.category === cat ? '' : cat;
@@ -116,7 +133,7 @@ const HomePage = () => {
       condition: '',
       minPrice: '',
       maxPrice: '',
-      sort: '-createdAt',
+      sort: 'newest',
     });
     setSearchParams({});
     setPage(1);
@@ -435,10 +452,9 @@ const HomePage = () => {
               }}
               className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-trust-600"
             >
-              <option value="-createdAt">Newest Additions</option>
-              <option value="price">Price: Low to High</option>
-              <option value="-price">Price: High to Low</option>
-              <option value="-views">Most Popular (Views)</option>
+              <option value="newest">Newest Additions</option>
+              <option value="price_asc">Price: Low to High</option>
+              <option value="price_desc">Price: High to Low</option>
             </select>
 
             {(filters.category || filters.condition || filters.minPrice || filters.maxPrice || searchQuery) && (

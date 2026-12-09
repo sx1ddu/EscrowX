@@ -9,6 +9,10 @@ import {
   AlertTriangle,
   PlusCircle,
   ShieldAlert,
+  Banknote,
+  RefreshCw,
+  Scale,
+  FileSearch,
 } from 'lucide-react';
 
 const sellerLinks = [
@@ -23,11 +27,15 @@ const adminLinks = [
   { to: '/admin', icon: LayoutDashboard, label: 'Admin Metrics', desc: 'System statistics' },
   { to: '/admin/users', icon: Users, label: 'User Directory', desc: 'Account statuses & bans' },
   { to: '/admin/disputes', icon: AlertTriangle, label: 'Dispute Arbitration', desc: 'Claims & AI scores' },
+  { to: '/admin/payouts', icon: Banknote, label: 'Payout Queue', desc: 'Approvals & settlement' },
+  { to: '/admin/refunds', icon: RefreshCw, label: 'Refunds Queue', desc: 'Retry & manual settle' },
+  { to: '/admin/reconciliation', icon: Scale, label: 'Reconciliation', desc: 'Ledger & projections' },
+  { to: '/admin/audit-logs', icon: FileSearch, label: 'Audit Logs', desc: 'Immutable admin trail' },
   { to: '/admin/products', icon: Package, label: 'Catalog Governance', desc: 'Moderation & takedowns' },
 ];
 
 const Sidebar = () => {
-  const { user } = useSelector((state) => state.auth);
+  const { user } = useSelector((state) => state.session);
   const isAdmin = user?.role === 'admin';
   const links = isAdmin ? adminLinks : sellerLinks;
 

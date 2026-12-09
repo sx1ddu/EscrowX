@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 const DashboardLayout = () => {
-  const { user } = useSelector((s) => s.auth);
+  const { user } = useSelector((s) => s.session);
   const isAdmin = user?.role === 'admin';
 
   const mobileLinks = isAdmin
@@ -22,6 +22,10 @@ const DashboardLayout = () => {
         { to: '/admin', icon: LayoutDashboard, label: 'Stats' },
         { to: '/admin/users', icon: Users, label: 'Users' },
         { to: '/admin/disputes', icon: AlertTriangle, label: 'Disputes' },
+        { to: '/admin/payouts', icon: Wallet, label: 'Payouts' },
+        { to: '/admin/refunds', icon: ShoppingCart, label: 'Refunds' },
+        { to: '/admin/reconciliation', icon: LayoutDashboard, label: 'Recon' },
+        { to: '/admin/audit-logs', icon: Package, label: 'Audit' },
         { to: '/admin/products', icon: Package, label: 'Products' },
       ]
     : [

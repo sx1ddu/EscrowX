@@ -9,17 +9,20 @@ import {
   Package,
   ExternalLink,
 } from 'lucide-react';
-import api from '../../store/api/axios.js';
-import { getActiveSocket } from '../../hooks/useSocket.js';
+import api from '../../api/client.js';
+import { ENDPOINTS } from '../../api/endpoints.js';
+import { getActiveSocket } from '../../realtime/socketClient.js';
 import Loader from '../../components/common/Loader.jsx';
 
 const ChatPage = () => {
   const { chatId } = useParams();
   const navigate = useNavigate();
-  const { user } = useSelector((s) => s.auth);
+  const { user } = useSelector((s) => s.session);
 
   const [chats, setChats] = useState([]);
   const [messages, setMessages] = useState([]);
+  const [nextBefore, setNextBefore] = useState(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [active, setActive] = useState(chatId || null);
   const [input, setInput] = useState('');
   const [loadingChats, setLoadingChats] = useState(true);
@@ -60,8 +63,12 @@ const ChatPage = () => {
     setLoadingMessages(true);
 
     api
-      .get(`/chats/${active}`)
-      .then(({ data }) => setMessages(data.data?.messages || []))
+      .get(ENDPOINTS.CHATS.MESSAGES(active), { params: { limit: 30 } })
+      .then(({ data }) => {
+        const list = [...(data.data?.messages || [])].reverse();
+        setMessages(list);
+        setNextBefore(data.data?.nextCursor || null);
+      })
       .catch((err) => console.error('Failed to load messages:', err))
       .finally(() => setLoadingMessages(false));
 
@@ -290,6 +297,30 @@ const ChatPage = () => {
 
               {/* Messages Container */}
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3 custom-scrollbar">
+                {nextBefore && (
+                  <div className="text-center pb-2">
+                    <button
+                      type="button"
+                      disabled={loadingOlder}
+                      onClick={async () => {
+                        setLoadingOlder(true);
+                        try {
+                          const { data } = await api.get(ENDPOINTS.CHATS.MESSAGES(active), {
+                            params: { before: nextBefore, limit: 30 },
+                          });
+                          const older = [...(data.data?.messages || [])].reverse();
+                          setMessages((prev) => [...older, ...prev]);
+                          setNextBefore(data.data?.nextCursor || null);
+                        } finally {
+                          setLoadingOlder(false);
+                        }
+                      }}
+                      className="px-3 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-mono text-slate-600 hover:bg-slate-50"
+                    >
+                      {loadingOlder ? 'Loading...' : 'Load older messages'}
+                    </button>
+                  </div>
+                )}
                 {loadingMessages ? (
                   <Loader text="Loading messages..." />
                 ) : messages.length === 0 ? (

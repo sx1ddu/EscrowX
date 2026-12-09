@@ -2,22 +2,53 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { Shield, KeyRound, ArrowRight, ShieldCheck } from 'lucide-react';
-import api from '../../store/api/axios.js';
+import api from '../../api/client.js';
+import { ENDPOINTS } from '../../api/endpoints.js';
 import toast from 'react-hot-toast';
-import { setUser } from '../../store/slices/auth.slice.js';
+import { verifyOtp } from '../../store/slices/session.slice.js';
 
 const VerifyOTPPage = () => {
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendEmail, setResendEmail] = useState('');
+  const [cooldown, setCooldown] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   const inputsRef = useRef([]);
   const navigate = useNavigate();
   const dispatch = useDispatch();
-  const { pendingUserId } = useSelector((state) => state.auth);
+  const { pendingUserId } = useSelector((state) => state.session);
 
   useEffect(() => {
     inputsRef.current[0]?.focus();
   }, []);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const handleResend = async () => {
+    if (cooldown > 0 || resending) return;
+    if (!resendEmail.trim()) {
+      toast.error('Please enter your registered email to resend the code.');
+      return;
+    }
+    setResending(true);
+    try {
+      const { data } = await api.post(ENDPOINTS.AUTH.RESEND_OTP, {
+        email: resendEmail.trim(),
+        purpose: 'verify_email',
+      });
+      toast.success(data?.message || 'If an account exists, a verification code has been sent.');
+      setCooldown(60);
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Unable to resend verification code.');
+    } finally {
+      setResending(false);
+    }
+  };
 
   const handleChange = (val, idx) => {
     // Only accept numeric
@@ -79,32 +110,15 @@ const VerifyOTPPage = () => {
     setErrorMsg('');
 
     try {
-      const { data } = await api.post('/auth/verify-otp', {
-        userId: pendingUserId,
-        otp: code,
-      });
-
-      const token = data.data?.accessToken;
-      if (token) {
-        localStorage.setItem('accessToken', token);
+      const result = await dispatch(verifyOtp({ userId: pendingUserId, otp: code }));
+      if (verifyOtp.fulfilled.match(result)) {
+        toast.success('Email verified successfully! Welcome to EscrowX.');
+        navigate('/', { replace: true });
+      } else {
+        const msg = result.payload || 'Invalid or expired verification code.';
+        setErrorMsg(msg);
+        toast.error(msg);
       }
-
-      // Fetch user profile to initialize auth session
-      try {
-        const userRes = await api.get('/users/me');
-        if (userRes.data?.data?.user) {
-          dispatch(setUser(userRes.data.data.user));
-        }
-      } catch {
-        // If /users/me fails silently, app will restore on mount
-      }
-
-      toast.success('Email verified successfully! Welcome to EscrowX.');
-      navigate('/');
-    } catch (err) {
-      const msg = err.response?.data?.message || 'Invalid or expired verification code.';
-      setErrorMsg(msg);
-      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -172,7 +186,27 @@ const VerifyOTPPage = () => {
             </button>
           </form>
 
-          <div className="mt-6 pt-5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+          <div className="mt-5 pt-4 border-t border-slate-100 space-y-2">
+            <div className="flex items-center gap-2">
+              <input
+                type="email"
+                value={resendEmail}
+                onChange={(e) => setResendEmail(e.target.value)}
+                placeholder="Email for resend (if expired)"
+                className="flex-1 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-trust-600"
+              />
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={resending || cooldown > 0}
+                className="px-3 py-1.5 text-xs font-semibold text-trust-700 bg-trust-50 border border-trust-200 rounded-lg hover:bg-trust-100 disabled:opacity-50"
+              >
+                {cooldown > 0 ? `Resend (${cooldown}s)` : resending ? 'Sending...' : 'Resend OTP'}
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <Link to="/login" className="hover:text-slate-800 transition">
               ← Return to Sign In
             </Link>
