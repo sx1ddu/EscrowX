@@ -1,81 +1,69 @@
-
-import express from 'express';
+import 'dotenv/config';
 import http from 'http';
-import cors from 'cors';
-import helmet from 'helmet';
-import morgan from 'morgan';
-import cookieParser from 'cookie-parser';
-import dotenv from 'dotenv';
-import { connectDB } from './config/db.js';
-import {connectRedis} from './config/redis.js';
+import { createApp } from './app.js';
+import { loadConfig } from './config/env.js';
+import { connectDB, disconnectDB } from './config/db.js';
+import { connectRedis, disconnectRedis } from './config/redis.js';
 import { initSocket } from './sockets/index.js';
-import { globalErrorHandler , notFound } from './middlewares/errorHandler.js';
-import { globalRateLimiter } from './middlewares/rateLimiter.js';
-import { sanitizeNoSQL } from './middlewares/validate.js';
+import { startWorkers, stopWorkers } from './worker.js';
 import logger from './utils/logger.js';
 
-//routes 
-import passport from './config/passport.js';
-import authRoutes from './routes/auth.routes.js';
-import userRoutes from './routes/user.routes.js';
-import productRoutes from './routes/product.routes.js';
-import orderRoutes from './routes/order.routes.js';
-import paymentRoutes from './routes/payment.routes.js';
-import { razorpayWebhook } from './controllers/payment.controller.js';
-import chatRoutes from './routes/chat.routes.js';
-import adminRoutes from './routes/admin.routes.js';
-import disputeRoutes from './routes/dispute.routes.js';
-import reviewRoutes from './routes/review.routes.js';
+export async function bootstrap() {
+  const cfg = loadConfig();
+  await connectDB({ uri: cfg.MONGO_URI, dbName: cfg.DB_NAME });
 
-dotenv.config();
+  try {
+    connectRedis(cfg.REDIS_URL);
+  } catch (err) {
+    logger.warn(`Redis connection failed at boot (continuing degraded): ${err.message}`);
+  }
 
-const app = express();
-const server = http.createServer(app);
+  let shuttingDown = false;
+  const app = createApp({ getShuttingDown: () => shuttingDown });
+  const server = http.createServer(app);
+  initSocket(server);
 
-//Inint Socket.io
-initSocket(server);
+  if (cfg.RUN_WORKER_IN_API !== 'false') {
+    startWorkers({ runSweepers: cfg.RUN_SWEEPERS !== 'false' });
+  }
 
-//connect DB and Redis
-connectDB();
-connectRedis();
+  const PORT = cfg.PORT || 5000;
+  await new Promise((resolve) => {
+    server.listen(PORT, () => {
+      logger.info(`Server running on port ${PORT} in ${cfg.NODE_ENV} mode`);
+      resolve();
+    });
+  });
 
-//Global Middlewares
-app.use(helmet());
-app.use(cors({
-    origin: process.env.CLIENT_URL,
-    credentials:true,
-}));
+  const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info(`[Server] Received ${signal}, draining connections...`);
 
-app.use(morgan('dev'));
-app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), razorpayWebhook);
-app.use(express.json({limit: '10mb'}));
-app.use(express.urlencoded({extended:true}));
-app.use(sanitizeNoSQL);
-app.use(cookieParser());
-app.use('/api', globalRateLimiter);
-app.use(passport.initialize());
-//Health check
-app.get('/health',(req,res)=>res.json({status: 'OK',timestamp:new Date() }));
+    const forceTimer = setTimeout(() => {
+      logger.error('[Server] Forced exit after shutdown timeout');
+      process.exit(1);
+    }, 15_000);
+    forceTimer.unref?.();
 
-//api routes
-app.use('/api/auth',     authRoutes);
-app.use('/api/users',    userRoutes);
-app.use('/api/products', productRoutes);
-app.use('/api/orders',   orderRoutes);
-app.use('/api/payments', paymentRoutes);
-app.use('/api/chats',    chatRoutes);
-app.use('/api/admin',    adminRoutes);
-app.use('/api/disputes', disputeRoutes);
-app.use('/api/reviews',  reviewRoutes);
+    await stopWorkers();
+    await new Promise((resolve) => server.close(() => resolve()));
+    await disconnectRedis();
+    await disconnectDB();
+    clearTimeout(forceTimer);
+    logger.info('[Server] Shutdown complete');
+    process.exit(0);
+  };
 
-// Error Handlers
-app.use(notFound);
-app.use(globalErrorHandler);
-//app.use(passport.initialize());
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 
-const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => {
-  logger.info(`Server running on port ${PORT} in ${process.env.NODE_ENV} mode`);
-});
+  return { app, server, shutdown };
+}
 
-export default app;
+if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/')}`) {
+  bootstrap().catch((err) => {
+    logger.error(`Fatal boot error: ${err.stack || err.message}`);
+    process.exit(1);
+  });
+}
