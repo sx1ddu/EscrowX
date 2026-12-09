@@ -2,13 +2,13 @@ name: EscrowX CI
 
 on:
   push:
-    branches: [main, redesign/*]
+    branches: [main]
   pull_request:
     branches: [main]
 
 jobs:
   server:
-    name: Server Lint & Test Suite
+    name: Server — lint, import check, tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -22,12 +22,13 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm run check
       - run: npm run test:all
         env:
           NODE_ENV: test
 
   client:
-    name: Client Lint, Test & Production Build
+    name: Client — lint, tests, production build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -43,3 +44,20 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+
+  e2e:
+    name: Browser end-to-end workflows
+    runs-on: ubuntu-latest
+    needs: [server, client]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+        env:
+          ESCROWX_SKIP_APP_INSTALL: '1'
+      - run: npm run install:ci
+      - run: npm run test:e2e
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
