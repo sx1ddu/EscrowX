@@ -27,7 +27,8 @@ export async function handleEmail({ toUserId, to, template, data }) {
     return;
   }
   const fn = overrides.sendEmail || sendEmail;
-  await fn({ to: recipient, template, data });
+  // throwOnError: an SMTP failure keeps the outbox event pending for retry.
+  await fn({ to: recipient, template, data }, { throwOnError: true });
 }
 
 export async function handleAdminAlert({ kind, refs = {}, message }) {

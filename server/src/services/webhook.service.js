@@ -73,11 +73,20 @@ export async function receiveWebhook({ rawBody, signature, eventIdHeader, now = 
     throw err;
   }
 
+  // The event is already durable in MongoDB. The queue only speeds processing up;
+  // if Redis is down (or the add fails) the retryPaymentEvents sweeper picks the
+  // event up, so the webhook is still acknowledged with 200.
+  let queued = false;
   if (process.env.FINANCIAL_MAINTENANCE !== 'true') {
-    await enqueue('payment-event', { eventId: String(doc._id) }, { jobId: `pe:${doc._id}` });
+    try {
+      await enqueue('payment-event', { eventId: String(doc._id) }, { jobId: `pe:${doc._id}` });
+      queued = true;
+    } catch (err) {
+      logger.warn(`[Webhook] Event ${doc._id} stored; queue unavailable (${err.message}), processing in-process`);
+    }
   }
 
-  return { stored: true, duplicate: false, eventId: String(doc._id) };
+  return { stored: true, duplicate: false, eventId: String(doc._id), queued };
 }
 
 /**
@@ -101,7 +110,7 @@ export async function processEvent(eventId, { now = new Date() } = {}) {
       },
       $inc: { attempts: 1 },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!claimed) {
@@ -125,7 +134,7 @@ export async function processEvent(eventId, { now = new Date() } = {}) {
       const updated = await PaymentAttempt.findOneAndUpdate(
         { razorpayOrderId: payment.order_id, status: { $in: ['created', 'cancelled'] } },
         { $set: { status: 'authorized', razorpayPaymentId: payment.id } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (updated && process.env.RAZORPAY_AUTO_CAPTURE === 'false') {
         await runInTransaction((session) =>

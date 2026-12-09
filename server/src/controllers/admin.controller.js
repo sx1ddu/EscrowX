@@ -162,8 +162,15 @@ export const postLedgerCorrection = async (req, res) => {
 };
 
 export const getAuditLogs = async (req, res) => {
-  const { action, targetType, targetId, cursor, limit } = req.valid.query;
-  const result = await AuditService.listAuditLogs({ action, targetType, targetId, cursor, limit });
+  const { action, targetType, targetId, actorId, cursor, limit } = req.valid.query;
+  const result = await AuditService.listAuditLogs({
+    action,
+    targetType,
+    targetId,
+    actorId,
+    cursor,
+    limit,
+  });
   return successResponse(res, 200, 'Audit logs fetched.', result);
 };
 

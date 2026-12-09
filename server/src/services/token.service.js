@@ -122,7 +122,7 @@ export async function rotateRefreshToken({ rawToken, ip = '', userAgent = '', no
   const rotated = await RefreshToken.findOneAndUpdate(
     { _id: existing._id, status: 'active' },
     { $set: { status: 'rotated', replacedBy: nextHash, rotatedAt: now } },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!rotated) {

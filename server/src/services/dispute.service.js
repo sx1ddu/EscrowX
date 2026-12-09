@@ -145,7 +145,7 @@ export async function startReview({ disputeId, adminId, now = new Date() }) {
     const updated = await Dispute.findOneAndUpdate(
       { _id: disputeId, status: 'open' },
       { $set: { status: 'under_review', reviewedAt: now, reviewedBy: adminId } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!updated) {
@@ -194,7 +194,7 @@ export async function resolveDispute({ disputeId, adminId, resolution, adminNote
           adminNotes: adminNotes || '',
         },
       },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!updatedDispute) {
@@ -302,6 +302,6 @@ export async function setAiAssessment({ disputeId, score, model, status }) {
         ...(status !== undefined ? { 'aiAssessment.status': status } : {}),
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 }

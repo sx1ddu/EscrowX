@@ -8,7 +8,19 @@ export function setRazorpayGateway(gw) {
   customGateway = gw;
 }
 
+export function isGatewayConfigured() {
+  if (customGateway) return true;
+  return Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+}
+
 function getClient() {
+  if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+    throw new ProviderError('Razorpay is not configured (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET)', {
+      retryable: false,
+      statusCode: 503,
+      providerCode: 'GATEWAY_NOT_CONFIGURED',
+    });
+  }
   return new Razorpay({
     key_id: process.env.RAZORPAY_KEY_ID,
     key_secret: process.env.RAZORPAY_KEY_SECRET,
@@ -37,6 +49,20 @@ export async function fetchPayment(paymentId) {
   if (customGateway) return customGateway.fetchPayment(paymentId);
   try {
     return await getClient().payments.fetch(paymentId);
+  } catch (err) {
+    throw mapProviderError(err);
+  }
+}
+
+export async function fetchOrderPayments(razorpayOrderId) {
+  if (customGateway) {
+    if (typeof customGateway.fetchOrderPayments === 'function') {
+      return customGateway.fetchOrderPayments(razorpayOrderId);
+    }
+    return { items: [] };
+  }
+  try {
+    return await getClient().orders.fetchPayments(razorpayOrderId);
   } catch (err) {
     throw mapProviderError(err);
   }
@@ -91,6 +117,8 @@ export function verifyCheckoutSignature({ razorpay_order_id, razorpay_payment_id
     });
   }
   const secret = process.env.RAZORPAY_KEY_SECRET;
+  // Fail closed: an HMAC with an empty key is trivially forgeable.
+  if (!secret || !razorpay_signature || !razorpay_order_id || !razorpay_payment_id) return false;
   const expected = hmacHex(secret, `${razorpay_order_id}|${razorpay_payment_id}`);
   return timingSafeEqualHex(razorpay_signature, expected);
 }
@@ -100,6 +128,9 @@ export function verifyWebhookSignature(rawBody, signature) {
     return customGateway.verifyWebhookSignature(rawBody, signature);
   }
   const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  // Fail closed when the webhook secret is not configured or the body is not raw bytes.
+  if (!secret || !signature) return false;
+  if (!Buffer.isBuffer(rawBody) && typeof rawBody !== 'string') return false;
   const expected = hmacHex(secret, rawBody);
   return timingSafeEqualHex(signature, expected);
 }

@@ -74,6 +74,7 @@ router.get(
 router.post(
   '/payouts/:id/cancel',
   protect,
+  financialMaintenance,
   authorize('seller'),
   validate({ params: idParams, body: cancelPayoutBody }),
   cancelPayout

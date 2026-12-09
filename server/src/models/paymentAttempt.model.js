@@ -18,7 +18,7 @@ const paymentAttemptSchema = new mongoose.Schema(
     capturedAt: Date,
     captureSource: {
       type: String,
-      enum: ['verify', 'webhook', 'reconcile', 'migration'],
+      enum: ['verify', 'webhook', 'capture_job', 'reconcile', 'migration'],
     },
     failureCode: { type: String, maxLength: 100 },
     failureDescription: { type: String, maxLength: 300 },

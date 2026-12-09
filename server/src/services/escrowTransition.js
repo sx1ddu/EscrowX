@@ -108,7 +108,7 @@ export async function transitionOrder({
   };
 
   const updated = await Order.findOneAndUpdate(filter, update, {
-    new: true,
+    returnDocument: 'after',
     session,
     lean: true,
   });

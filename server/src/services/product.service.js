@@ -134,7 +134,7 @@ export async function updateProduct({ productId, sellerId, input }) {
   const updated = await Product.findOneAndUpdate(
     { _id: product._id, seller: sellerId, status: { $ne: 'deleted' } },
     { $set: allowedUpdates },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   await bumpVersion();
@@ -167,14 +167,20 @@ export async function setSellerStatus({ productId, sellerId, status }) {
     );
   }
 
+  // Only listings that are currently active or paused can be toggled. A 'sold'
+  // listing either has an order in progress (claimed atomically by
+  // claimForOrder) or was sold and released, and must not be relisted.
   const updated = await Product.findOneAndUpdate(
-    { _id: product._id, seller: sellerId, status: { $ne: 'deleted' } },
+    { _id: product._id, seller: sellerId, status: { $in: ['active', 'paused'] } },
     { $set: { status } },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (!updated) {
-    throw Errors.notFound('Product');
+    throw Errors.conflict(
+      'PRODUCT_UNAVAILABLE',
+      `A ${product.status} listing cannot be changed to ${status}.`
+    );
   }
 
   await bumpVersion();
@@ -198,23 +204,28 @@ export async function deleteProduct({ productId, actor }) {
     throw Errors.forbidden('Not authorized.');
   }
 
-  const activeOrder = await Order.findOne({
-    product: product._id,
-    escrowStatus: { $in: NON_TERMINAL_ORDER_STATUSES },
-  }).lean();
-  if (activeOrder) {
-    throw Errors.conflict(
-      'PRODUCT_UNAVAILABLE',
-      'Cannot delete product while a non-terminal order exists.'
-    );
-  }
-
   const updated = await runInTransaction(async (session) => {
+    // The order check and the status write share one transaction, so a buyer
+    // claiming the product concurrently causes a write conflict and a retry
+    // that then sees the new order, instead of deleting a product mid-purchase.
+    const activeOrder = await Order.findOne({
+      product: product._id,
+      escrowStatus: { $in: NON_TERMINAL_ORDER_STATUSES },
+    })
+      .session(session)
+      .lean();
+    if (activeOrder) {
+      throw Errors.conflict(
+        'PRODUCT_UNAVAILABLE',
+        'Cannot delete product while a non-terminal order exists.'
+      );
+    }
     const doc = await Product.findOneAndUpdate(
       { _id: product._id, status: { $ne: 'deleted' } },
       { $set: { status: 'deleted' } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
+    if (!doc) throw Errors.notFound('Product');
     await writeAudit(
       {
         action: 'PRODUCT_DELETED',
@@ -263,7 +274,7 @@ export async function claimForOrder(productId, buyerId, session) {
       seller: { $ne: new mongoose.Types.ObjectId(String(buyerId)) },
     },
     { $set: { status: 'sold' } },
-    { new: true, session }
+    { returnDocument: 'after', session }
   );
 
   if (claimed) {
@@ -293,7 +304,7 @@ export async function setAvailability({ productId, to, expectedFrom = ['sold'] }
   const updated = await Product.findOneAndUpdate(
     { _id: productId, status: { $in: allowedFrom } },
     { $set: { status: to } },
-    { new: true, session }
+    { returnDocument: 'after', session }
   );
   return updated;
 }
@@ -345,10 +356,13 @@ export async function searchProducts({ query, viewer } = {}) {
     }
   }
 
+  // Only the owner (seller=me) may list their non-active listings; everyone
+  // else, including a seller-filtered public storefront, sees active ones only.
+  const isOwnerQuery = seller === 'me';
   const filter = {};
   if (sellerId) {
     filter.seller = sellerId;
-    filter.status = status || { $ne: 'deleted' };
+    filter.status = isOwnerQuery ? status || { $ne: 'deleted' } : 'active';
   } else {
     filter.status = 'active';
   }
@@ -402,7 +416,7 @@ export async function getProduct({ productId, skipIncrement = false } = {}) {
     : await Product.findOneAndUpdate(
         { _id: productId, status: { $ne: 'deleted' } },
         { $inc: { views: 1 } },
-        { new: true }
+        { returnDocument: 'after' }
       )
         .populate('seller', 'name avatar rating totalSales bio')
         .lean();
@@ -426,6 +440,6 @@ export async function setAiDescription({ productId, aiDescription, status }) {
         aiDescriptionStatus: status,
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 }

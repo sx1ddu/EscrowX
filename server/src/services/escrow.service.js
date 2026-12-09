@@ -13,6 +13,8 @@ import { enqueueOutbox } from './outbox.service.js';
 import { runInTransaction } from '../db/transaction.js';
 import { Errors } from '../utils/errors.js';
 import { assertObjectId } from '../utils/ids.js';
+import logger from '../utils/logger.js';
+import { isFinancialMaintenance } from '../middlewares/maintenance.js';
 
 export { ESCROW_STATES };
 
@@ -198,7 +200,13 @@ export async function applyRefundDecision(order, refundReason, actor, session) {
       .lean();
   }
 
-  const razorpayPaymentId = attempt?.razorpayPaymentId || `missing_payment_${order._id}`;
+  // Migrated v1 orders may only carry the payment id on the order itself. If no
+  // payment id exists at all the refund is still recorded (the liability is real)
+  // but it cannot be sent to the gateway: submitRefund fails it for manual handling.
+  const razorpayPaymentId =
+    attempt?.razorpayPaymentId ||
+    order.payment?.razorpayPaymentId ||
+    `missing_payment_${order._id}`;
   const refund = await RefundService.createIntent(
     {
       orderId: order._id,
@@ -346,6 +354,10 @@ export async function confirmDelivery({ orderId, buyerId, now = new Date() }) {
  */
 export async function releaseDueOrder({ orderId, now = new Date() }) {
   assertObjectId(orderId, 'orderId');
+  if (isFinancialMaintenance()) {
+    // The persisted autoReleaseAt deadline is kept; the sweeper releases it later.
+    return { released: false, skipped: true, reason: 'maintenance' };
+  }
 
   const released = await runInTransaction(async (session) => {
     const openDispute = await Dispute.findOne({
@@ -395,11 +407,18 @@ export async function releaseDueOrders({ now = new Date(), limit = 100 } = {}) {
     .lean();
 
   let released = 0;
+  let failed = 0;
   for (const candidate of candidates) {
-    const res = await releaseDueOrder({ orderId: String(candidate._id), now });
-    if (res.released) released += 1;
+    // One bad order must not block the rest of the batch.
+    try {
+      const res = await releaseDueOrder({ orderId: String(candidate._id), now });
+      if (res.released) released += 1;
+    } catch (err) {
+      failed += 1;
+      logger.error(`[releaseDue] order ${candidate._id} failed: ${err.message}`);
+    }
   }
-  return { checked: candidates.length, released };
+  return { checked: candidates.length, released, failed };
 }
 
 /**
@@ -466,8 +485,11 @@ export async function refundNoShowOrders({ now = new Date(), limit = 100 } = {})
     .lean();
 
   let refunded = 0;
+  let failed = 0;
   for (const candidate of candidates) {
-    const didRefund = await runInTransaction(async (session) => {
+    let didRefund = false;
+    try {
+      didRefund = await runInTransaction(async (session) => {
       const actor = { kind: 'system', job: 'refundNoShow' };
       const updated = await transitionOrder({
         orderId: String(candidate._id),
@@ -487,12 +509,16 @@ export async function refundNoShowOrders({ now = new Date(), limit = 100 } = {})
       if (!updated) return false;
       await applyRefundDecision(updated, 'seller_no_show_auto', actor, session);
       return true;
-    });
+      });
+    } catch (err) {
+      failed += 1;
+      logger.error(`[refundNoShow] order ${candidate._id} failed: ${err.message}`);
+    }
 
     if (didRefund) refunded += 1;
   }
 
-  return { checked: candidates.length, refunded };
+  return { checked: candidates.length, refunded, failed };
 }
 
 /**

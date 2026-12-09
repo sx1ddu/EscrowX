@@ -273,6 +273,19 @@ export async function postJournalEntry(rawEntry, session) {
     .filter((p) => p.side === 'debit')
     .reduce((sum, p) => sum + p.amountInPaise, 0);
 
+  // Check the idempotency key *before* writing. A duplicate-key error inside a
+  // transaction aborts it server-side, so callers that want to treat
+  // DUPLICATE_REQUEST as "already posted" can only do so if no write failed.
+  const already = await JournalEntry.findOne({ idempotencyKey: entry.idempotencyKey })
+    .select('_id')
+    .session(session)
+    .lean();
+  if (already) {
+    throw Errors.conflict('DUPLICATE_REQUEST', 'Duplicate financial journal entry', {
+      existingEntryId: String(already._id),
+    });
+  }
+
   let created;
   try {
     [created] = await JournalEntry.create(
@@ -413,7 +426,10 @@ export async function getAccountBalance(accountKey) {
     return doc?.balanceInPaise || 0;
   }
 
+  // The first $match uses the multikey index on postings.accountKey, so only
+  // entries that touch this account are unwound (not the whole journal).
   const agg = await JournalEntry.aggregate([
+    { $match: { 'postings.accountKey': accountKey } },
     { $unwind: '$postings' },
     { $match: { 'postings.accountKey': accountKey } },
     {

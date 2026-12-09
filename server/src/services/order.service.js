@@ -15,6 +15,7 @@ import * as ProductService from './product.service.js';
 import { bumpVersion } from './productCache.js';
 import * as PaymentService from './payment.service.js';
 import { toOrderDto } from './orderDto.js';
+import logger from '../utils/logger.js';
 
 export { toOrderDto };
 
@@ -49,7 +50,6 @@ export async function createOrder({
       );
     }
 
-    // Wait: HTTP semantics for TOO_MANY_PENDING_ORDERS per 13 §5.4 is 429; adjust error status:
     const product = await ProductService.claimForOrder(productId, buyerId, session);
     const { feeInPaise, sellerAmountInPaise } = calculateFee(
       product.priceInPaise,
@@ -304,7 +304,9 @@ export async function expireReservations({ now = new Date(), limit = 100 } = {})
 
   let expired = 0;
   for (const candidate of candidates) {
-    const didExpire = await runInTransaction(async (session) => {
+    let didExpire = false;
+    try {
+      didExpire = await runInTransaction(async (session) => {
       const updated = await transitionOrder({
         orderId: String(candidate._id),
         transitionId: 'E-03',
@@ -355,7 +357,10 @@ export async function expireReservations({ now = new Date(), limit = 100 } = {})
         session
       );
       return true;
-    });
+      });
+    } catch (err) {
+      logger.error(`[expireReservations] order ${candidate._id} failed: ${err.message}`);
+    }
 
     if (didExpire) expired += 1;
   }

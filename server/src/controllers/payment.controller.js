@@ -2,6 +2,7 @@ import * as PaymentService from '../services/payment.service.js';
 import * as WebhookService from '../services/webhook.service.js';
 import * as EscrowService from '../services/escrow.service.js';
 import { successResponse } from '../utils/apiResponse.js';
+import logger from '../utils/logger.js';
 
 export const createPaymentOrder = async (req, res) => {
   const data = await PaymentService.createPaymentAttempt({
@@ -41,10 +42,22 @@ export const razorpayWebhook = async (req, res) => {
     signature: req.headers['x-razorpay-signature'],
     eventIdHeader: req.headers['x-razorpay-event-id'],
   });
-  return res.status(200).json({
+  res.status(200).json({
     received: true,
     duplicate: result.duplicate,
   });
+  // Without a queue, process the stored event right after acknowledging Razorpay
+  // instead of waiting for the retryPaymentEvents sweeper. processEvent claims
+  // the event atomically, so a concurrent sweeper run cannot double-process it,
+  // and any failure leaves it retry_pending for the sweeper.
+  if (result.stored && !result.queued && process.env.FINANCIAL_MAINTENANCE !== 'true') {
+    setImmediate(() => {
+      WebhookService.processEvent(result.eventId).catch((err) =>
+        logger.error(`[Webhook] In-process handling of ${result.eventId} failed: ${err.message}`)
+      );
+    });
+  }
+  return undefined;
 };
 
 export const confirmDelivery = async (req, res) => {

@@ -12,7 +12,7 @@ function getRefreshCookieOptions() {
     secure,
     sameSite,
     path: '/api/auth',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge: Number(process.env.JWT_REFRESH_TTL_DAYS || 7) * 24 * 60 * 60 * 1000,
   };
 }
 
@@ -106,8 +106,6 @@ export const oauthCallback = async (req, res) => {
     userAgent: req.get('user-agent') || '',
   });
   res.cookie('refreshToken', rawToken, getRefreshCookieOptions());
-  const redirectTarget =
-    process.env.OAUTH_REDIRECT_URL ||
-    `${process.env.CLIENT_URL || 'http://localhost:5173'}/auth/callback`;
+  const redirectTarget = `${(process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/$/, '')}/auth/callback`;
   return res.redirect(redirectTarget);
 };

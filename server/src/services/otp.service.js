@@ -100,7 +100,7 @@ export async function consumeOtp({ userId, purpose, code, now = new Date() }) {
     const updated = await User.findOneAndUpdate(
       { _id: user._id, 'otp.codeHash': user.otp.codeHash },
       { $inc: { 'otp.attempts': 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('+otp');
 
     const attempts = updated?.otp?.attempts ?? user.otp.attempts + 1;
@@ -118,7 +118,7 @@ export async function consumeOtp({ userId, purpose, code, now = new Date() }) {
   const consumed = await User.findOneAndUpdate(
     { _id: user._id, 'otp.codeHash': user.otp.codeHash, 'otp.purpose': purpose },
     { $unset: { otp: 1 } },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!consumed) {

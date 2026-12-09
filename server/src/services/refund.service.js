@@ -54,6 +54,11 @@ export async function createIntent(
 }
 
 export async function submitRefund(refundId, { now = new Date() } = {}) {
+  // No gateway calls while the ledger is frozen for migration/maintenance;
+  // the pending refund stays pending and the sweeper submits it afterwards.
+  if (process.env.FINANCIAL_MAINTENANCE === 'true') {
+    return { skipped: true, reason: 'maintenance' };
+  }
   const claimed = await Refund.findOneAndUpdate(
     {
       _id: refundId,
@@ -65,7 +70,7 @@ export async function submitRefund(refundId, { now = new Date() } = {}) {
       $set: { lockedUntil: new Date(now.getTime() + LOCK_DURATION_MS) },
       $inc: { attempts: 1 },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!claimed) {
@@ -76,10 +81,16 @@ export async function submitRefund(refundId, { now = new Date() } = {}) {
     let providerRefund = null;
 
     // Lookup-before-create (08 §7.3, IA-04)
+    // A provider refund that already *failed* must not be reused: after an admin
+    // retry we need a fresh refund at the gateway, otherwise the retry can never
+    // succeed. Pending/processed ones are reused so we never refund twice.
     const listed = await razorpayGateway.listRefunds(claimed.razorpayPaymentId);
     const items = listed?.items || [];
     providerRefund = items.find(
-      (r) => r?.notes?.refundKey && r.notes.refundKey === claimed.idempotencyKey
+      (r) =>
+        r?.notes?.refundKey &&
+        r.notes.refundKey === claimed.idempotencyKey &&
+        r.status !== 'failed'
     );
 
     if (!providerRefund) {
@@ -103,8 +114,29 @@ export async function submitRefund(refundId, { now = new Date() } = {}) {
           lockedUntil: null,
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
+    if (!updated) {
+      // Should be impossible while we hold the lock (manual settlement refuses
+      // locked refunds), but if it happens money may have moved twice: alert.
+      await runInTransaction((session) =>
+        enqueueOutbox(
+          [
+            {
+              type: 'ADMIN_ALERT',
+              payload: {
+                kind: 'REFUND_STATE_CONFLICT',
+                refs: { refundId: String(claimed._id), razorpayRefundId: providerRefund.id },
+                message: 'Gateway refund created but refund record was no longer pending.',
+              },
+              dedupeKey: `refund_conflict:${claimed._id}:${providerRefund.id}`,
+            },
+          ],
+          session
+        )
+      );
+      return { status: 'conflict', razorpayRefundId: providerRefund.id };
+    }
 
     if (providerRefund.status === 'processed') {
       return markProcessed({ razorpayRefundId: providerRefund.id, now });
@@ -192,7 +224,7 @@ export async function markProcessed({ razorpayRefundId, now = new Date() }) {
     const updated = await Refund.findOneAndUpdate(
       { razorpayRefundId, status: { $in: ['processing', 'pending', 'failed'] } },
       { $set: { status: 'processed', processedAt: now, lockedUntil: null } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!updated) {
@@ -260,7 +292,7 @@ export async function markFailed({ razorpayRefundId, reason, now: _now = new Dat
     const updated = await Refund.findOneAndUpdate(
       { razorpayRefundId, status: 'processing' },
       { $set: { status: 'failed', failureReason: String(reason || 'Provider failed').slice(0, 300), lockedUntil: null } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!updated) return { skipped: true };
@@ -301,7 +333,7 @@ export async function retry({ refundId, adminId, now = new Date() }) {
     const updated = await Refund.findOneAndUpdate(
       { _id: refundId, status: 'failed' },
       { $set: { status: 'pending', nextAttemptAt: now, lockedUntil: null, failureReason: null } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
     if (!updated) {
       const exists = await Refund.findById(refundId).session(session).lean();
@@ -341,8 +373,22 @@ export async function markManualSettled({ refundId, adminId, reference, note, no
   }
 
   return runInTransaction(async (session) => {
+    // A pending refund may be in the middle of a gateway call (lockedUntil in the
+    // future). Settling it manually at the same time could refund the buyer twice,
+    // so only unlocked refunds that were never sent to the gateway (no
+    // razorpayRefundId) or that failed can be settled by hand.
     const updated = await Refund.findOneAndUpdate(
-      { _id: refundId, status: { $in: ['failed', 'pending'] } },
+      {
+        _id: refundId,
+        $or: [
+          { status: 'failed' },
+          {
+            status: 'pending',
+            razorpayRefundId: { $exists: false },
+            $and: [{ $or: [{ lockedUntil: null }, { lockedUntil: { $lt: now } }] }],
+          },
+        ],
+      },
       {
         $set: {
           status: 'manual_settled',
@@ -352,12 +398,18 @@ export async function markManualSettled({ refundId, adminId, reference, note, no
           lockedUntil: null,
         },
       },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!updated) {
       const exists = await Refund.findById(refundId).session(session).lean();
       if (!exists) throw Errors.notFound('Refund');
+      if (exists.status === 'pending') {
+        throw Errors.conflict(
+          'REFUND_IN_FLIGHT',
+          'This refund is being submitted to the payment gateway. Wait for it to finish or fail.'
+        );
+      }
       throw Errors.invalidTransition(exists.status);
     }
 

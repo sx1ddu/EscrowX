@@ -12,6 +12,8 @@ import { enqueueOutbox } from './outbox.service.js';
 import { runInTransaction } from '../db/transaction.js';
 import { AppError, Errors, ProviderError } from '../utils/errors.js';
 import { assertObjectId } from '../utils/ids.js';
+import { isFinancialMaintenance } from '../middlewares/maintenance.js';
+import logger from '../utils/logger.js';
 
 /**
  * Cancels any open (created/authorized) payment attempts for an order inside a transaction.
@@ -325,7 +327,7 @@ export async function recordCapture({
               captureSource: source,
             },
           },
-          { new: true, session }
+          { returnDocument: 'after', session }
         );
 
         if (claimedAttempt) {
@@ -412,6 +414,85 @@ export async function recordCapture({
 }
 
 /**
+ * Captures an authorized payment when RAZORPAY_AUTO_CAPTURE=false (manual capture mode).
+ * Runs from the CAPTURE_PAYMENT outbox event / 'payment-capture' queue.
+ *
+ * The Razorpay capture call happens outside any MongoDB transaction; only after
+ * the gateway confirms the capture do we record it with recordCapture(), which
+ * funds the order (or books an orphan refund if the order closed meanwhile).
+ * Retryable gateway errors are re-thrown so the outbox/queue retries with back-off.
+ */
+export async function captureAuthorizedAttempt({ attemptId, now = new Date() }) {
+  assertObjectId(attemptId, 'attemptId');
+  if (isFinancialMaintenance()) {
+    // Left authorized; the captureAuthorized sweeper retries after maintenance.
+    return { skipped: true, reason: 'maintenance' };
+  }
+  const attempt = await PaymentAttempt.findById(attemptId).lean();
+  if (!attempt) return { skipped: true, reason: 'attempt_not_found' };
+  if (attempt.status === 'captured') return { skipped: true, reason: 'already_captured' };
+  if (attempt.status !== 'authorized' || !attempt.razorpayPaymentId) {
+    return { skipped: true, reason: `attempt_${attempt.status}` };
+  }
+
+  const order = await Order.findById(attempt.order).select('escrowStatus').lean();
+  if (!order || order.escrowStatus !== 'pending') {
+    // Do not take money for an order that can no longer be funded. Razorpay
+    // automatically voids authorizations that are never captured, so the
+    // attempt is closed here and drops out of the capture sweeper.
+    await PaymentAttempt.updateOne(
+      { _id: attempt._id, status: 'authorized' },
+      { $set: { status: 'cancelled' } }
+    );
+    return { skipped: true, reason: 'order_not_pending' };
+  }
+
+  const captured = await razorpayGateway.capturePayment(
+    attempt.razorpayPaymentId,
+    attempt.amountInPaise,
+    attempt.currency || 'INR'
+  );
+  if (captured?.status !== 'captured') {
+    throw new ProviderError(`Capture not confirmed (status: ${captured?.status || 'unknown'})`, {
+      retryable: true,
+    });
+  }
+
+  const result = await recordCapture({
+    source: 'capture_job',
+    razorpayOrderId: attempt.razorpayOrderId,
+    razorpayPaymentId: attempt.razorpayPaymentId,
+    amountInPaise: captured.amount ?? attempt.amountInPaise,
+    currency: captured.currency || 'INR',
+    now,
+  });
+  return { captured: true, outcome: result.outcome };
+}
+
+/**
+ * Sweeper backstop for manual-capture mode: captures authorized attempts whose
+ * order is still pending, in case the CAPTURE_PAYMENT job was delayed or lost.
+ */
+export async function captureAuthorizedAttempts({ now = new Date(), limit = 20 } = {}) {
+  if (process.env.RAZORPAY_AUTO_CAPTURE !== 'false') return { checked: 0, captured: 0 };
+  const candidates = await PaymentAttempt.find({ status: 'authorized' })
+    .select('_id')
+    .sort({ updatedAt: 1 })
+    .limit(limit)
+    .lean();
+  let captured = 0;
+  for (const c of candidates) {
+    try {
+      const res = await captureAuthorizedAttempt({ attemptId: String(c._id), now });
+      if (res.captured) captured += 1;
+    } catch (err) {
+      logger.warn(`[captureAuthorized] attempt ${c._id} not captured yet: ${err.message}`);
+    }
+  }
+  return { checked: candidates.length, captured };
+}
+
+/**
  * Records a failed gateway attempt without touching an already captured attempt or funded order.
  */
 export async function recordFailure({
@@ -431,7 +512,7 @@ export async function recordFailure({
         failureDescription: String(errorDescription || 'Payment failed').slice(0, 300),
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (updated) {
@@ -465,5 +546,7 @@ export default {
   createPaymentAttempt,
   verifyCheckoutPayment,
   recordCapture,
+  captureAuthorizedAttempt,
+  captureAuthorizedAttempts,
   recordFailure,
 };

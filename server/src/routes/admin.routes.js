@@ -24,6 +24,7 @@ import {
 } from '../controllers/admin.controller.js';
 import { protect, authorize } from '../middlewares/auth.middleware.js';
 import { validate } from '../middlewares/validate.js';
+import { financialMaintenance as fm } from '../middlewares/maintenance.js';
 import { cursorQuery, idParams, objectId } from '../validators/common.js';
 import { reconQuery, rebuildBody, correctionBody } from '../validators/ledger.schemas.js';
 import {
@@ -68,19 +69,19 @@ router.get('/orders', validate({ query: adminOrdersQuery }), getOrders);
 router.post('/disputes/:id/start-review', validate({ params: idParams }), startDisputeReview);
 
 router.get('/payouts', validate({ query: adminPayoutsQuery }), listPayouts);
-router.post('/payouts/:id/approve', validate({ params: idParams }), approvePayout);
-router.post('/payouts/:id/complete', validate({ params: idParams, body: completePayoutBody }), completePayout);
-router.post('/payouts/:id/fail', validate({ params: idParams, body: failPayoutBody }), failPayout);
-router.post('/payouts/:id/reject', validate({ params: idParams, body: rejectPayoutBody }), rejectPayout);
+router.post('/payouts/:id/approve', fm, validate({ params: idParams }), approvePayout);
+router.post('/payouts/:id/complete', fm, validate({ params: idParams, body: completePayoutBody }), completePayout);
+router.post('/payouts/:id/fail', fm, validate({ params: idParams, body: failPayoutBody }), failPayout);
+router.post('/payouts/:id/reject', fm, validate({ params: idParams, body: rejectPayoutBody }), rejectPayout);
 router.get('/payouts/:id/bank-details', validate({ params: idParams }), getPayoutBankDetails);
 
 router.get('/refunds', validate({ query: adminRefundsQuery }), listRefunds);
-router.post('/refunds/:id/retry', validate({ params: idParams }), retryRefund);
-router.post('/refunds/:id/manual-settle', validate({ params: idParams, body: manualSettleBody }), manualSettleRefund);
+router.post('/refunds/:id/retry', fm, validate({ params: idParams }), retryRefund);
+router.post('/refunds/:id/manual-settle', fm, validate({ params: idParams, body: manualSettleBody }), manualSettleRefund);
 
 router.get('/reconciliation', validate({ query: reconQuery }), runReconciliation);
-router.post('/reconciliation/rebuild-projection', validate({ body: rebuildBody }), rebuildProjection);
-router.post('/ledger/corrections', validate({ body: correctionBody }), postLedgerCorrection);
+router.post('/reconciliation/rebuild-projection', fm, validate({ body: rebuildBody }), rebuildProjection);
+router.post('/ledger/corrections', fm, validate({ body: correctionBody }), postLedgerCorrection);
 
 router.get('/audit-logs', validate({ query: auditQuery }), getAuditLogs);
 router.get('/legacy-transactions', validate({ query: legacyQuery }), getLegacyTransactions);

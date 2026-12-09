@@ -20,7 +20,7 @@ export async function updateMe({ userId, updates }) {
   const user = await User.findByIdAndUpdate(
     userId,
     { $set: allowed },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!user) throw Errors.notFound('User');
   return user.toPublicJSON();

@@ -204,7 +204,7 @@ export async function approvePayout({ payoutId, adminId, now = new Date() }) {
     const doc = await Payout.findOneAndUpdate(
       { _id: payoutId, status: 'requested' },
       { $set: { status: 'processing', approvedBy: adminId, approvedAt: now } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!doc) {
@@ -248,7 +248,7 @@ export async function completePayout({ payoutId, adminId, bankReference, note, n
           ...(note ? { adminNotes: note } : {}),
         },
       },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!doc) {
@@ -321,7 +321,7 @@ export async function failPayout({ payoutId, adminId, failureReason, now = new D
     const doc = await Payout.findOneAndUpdate(
       { _id: payoutId, status: 'processing' },
       { $set: { status: 'failed', failedAt: now, failureReason } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!doc) {
@@ -409,7 +409,7 @@ export async function cancelPayout({ payoutId, actorId, actorRole, reason, now =
           cancelReason: reason || 'Cancelled',
         },
       },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (!doc) {

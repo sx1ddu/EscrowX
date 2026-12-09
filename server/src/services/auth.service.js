@@ -9,7 +9,17 @@ import { enqueueOutbox } from './outbox.service.js';
 import { runInTransaction } from '../db/transaction.js';
 import { disconnectUser } from '../sockets/index.js';
 import { assertObjectId } from '../utils/ids.js';
+import bcrypt from 'bcryptjs';
 import logger from '../utils/logger.js';
+
+// A real bcrypt hash (same cost 12 as user passwords) compared against when the
+// email is unknown, so a login for a missing account takes as long as one with
+// a wrong password. Computed lazily on first use to keep startup fast.
+let dummyHashPromise = null;
+function getDummyHash() {
+  if (!dummyHashPromise) dummyHashPromise = bcrypt.hash('escrowx-timing-equaliser', 12);
+  return dummyHashPromise;
+}
 
 export async function register({ name, email, password, role, now = new Date() }) {
   const normalizedEmail = email.trim().toLowerCase();
@@ -46,6 +56,9 @@ export async function verifyEmail({ userId, otp, ip = '', userAgent = '', now = 
   }
 
   await consumeOtp({ userId: user._id, purpose: 'verify_email', code: otp, now });
+  if (user.isBanned) {
+    throw new AppError(403, 'ACCOUNT_BANNED', 'Account banned.');
+  }
 
   user.isVerified = true;
   await user.save();
@@ -93,7 +106,11 @@ export async function resendOtp({ email, purpose, now = new Date() }) {
 export async function login({ email, password, ip = '', userAgent = '', now = new Date() }) {
   const normalizedEmail = email.trim().toLowerCase();
   const user = await User.findOne({ email: normalizedEmail }).select('+password');
-  if (!user || !(await user.comparePassword(password))) {
+  if (!user) {
+    await bcrypt.compare(password, await getDummyHash());
+    throw new AppError(401, 'UNAUTHORIZED', 'Invalid email or password.');
+  }
+  if (!(await user.comparePassword(password))) {
     throw new AppError(401, 'UNAUTHORIZED', 'Invalid email or password.');
   }
   if (!user.isVerified) {

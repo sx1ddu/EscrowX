@@ -57,9 +57,10 @@ export async function writeAudit({ action, actor, target, before, after, request
   return doc;
 }
 
-export async function listAuditLogs({ action, targetType, targetId, cursor, limit = 20 } = {}) {
+export async function listAuditLogs({ action, targetType, targetId, actorId, cursor, limit = 20 } = {}) {
   const filter = {};
   if (action) filter.action = action;
+  if (actorId) filter['actor.userId'] = actorId;
   if (targetType) filter['target.type'] = targetType;
   if (targetId) filter['target.id'] = String(targetId);
   if (cursor) filter._id = { $lt: cursor };

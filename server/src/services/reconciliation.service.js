@@ -9,6 +9,7 @@ import { runInTransaction } from '../db/transaction.js';
 import { writeAudit } from './audit.service.js';
 import { assertObjectId } from '../utils/ids.js';
 import { Errors } from '../utils/errors.js';
+import * as razorpayGateway from './razorpayGateway.js';
 
 export async function checkTrialBalance() {
   const agg = await JournalEntry.aggregate([
@@ -91,6 +92,7 @@ export async function checkProjections() {
 
 export async function checkEscrowByOrder() {
   const agg = await JournalEntry.aggregate([
+    { $match: { 'postings.accountKey': ACCOUNTS.ESCROW } },
     { $unwind: '$postings' },
     { $match: { 'postings.accountKey': ACCOUNTS.ESCROW } },
     {
@@ -141,6 +143,7 @@ export async function checkEscrowByOrder() {
 
 export async function checkRefundPayable() {
   const agg = await JournalEntry.aggregate([
+    { $match: { 'postings.accountKey': ACCOUNTS.REFUND_PAYABLE } },
     { $unwind: '$postings' },
     { $match: { 'postings.accountKey': ACCOUNTS.REFUND_PAYABLE } },
     {
@@ -158,17 +161,44 @@ export async function checkRefundPayable() {
 
   const refunds = await Refund.find().select('_id status amountInPaise').lean();
   const refundMap = new Map(refunds.map((r) => [String(r._id), r]));
+  const expectedFor = (ref) =>
+    !ref || ['processed', 'manual_settled'].includes(ref.status) ? 0 : ref.amountInPaise;
   const mismatches = [];
+  const seen = new Set();
+  let ledgerTotal = 0;
+  let outstandingTotal = 0;
 
+  // 1) every refund that has postings nets to what is still owed for it
   for (const row of agg) {
     const rid = row._id ? String(row._id) : 'unknown';
+    seen.add(rid);
     const net = row.credits - row.debits;
-    const ref = refundMap.get(rid);
-    const expected = !ref || ['processed', 'manual_settled'].includes(ref.status) ? 0 : ref.amountInPaise;
-    if (net !== expected) {
+    ledgerTotal += net;
+    const expected = expectedFor(refundMap.get(rid));
+    if (net !== expected && mismatches.length < 50) {
       mismatches.push({ refundId: rid, payableBalance: net, expected });
-      if (mismatches.length >= 50) break;
     }
+  }
+
+  // 2) every refund still owed has a liability in the journal at all
+  //    (a Refund created without its REFUND_DECISION/ORPHAN_CAPTURE posting
+  //    would otherwise be invisible to this check)
+  for (const ref of refunds) {
+    const expected = expectedFor(ref);
+    outstandingTotal += expected;
+    if (!seen.has(String(ref._id)) && expected > 0 && mismatches.length < 50) {
+      mismatches.push({ refundId: String(ref._id), payableBalance: 0, expected, reason: 'NO_LIABILITY_POSTED' });
+    }
+  }
+
+  // 3) the account as a whole equals the sum owed to buyers
+  if (ledgerTotal !== outstandingTotal) {
+    mismatches.push({
+      account: ACCOUNTS.REFUND_PAYABLE,
+      ledgerBalance: ledgerTotal,
+      outstandingRefunds: outstandingTotal,
+      diff: ledgerTotal - outstandingTotal,
+    });
   }
 
   return { id: 'R5', name: 'Refund payable by refund', ok: mismatches.length === 0, mismatches };
@@ -307,6 +337,76 @@ export async function checkPayoutReserves() {
   return { id: 'R9', name: 'Payout reserves match open payouts', ok: mismatches.length === 0, mismatches };
 }
 
+/**
+ * R8 — provider match. Compares a bounded, recent sample of our captured
+ * payments and submitted refunds with what Razorpay reports for them:
+ * status and amount must agree. Without gateway credentials the check reports
+ * `skipped` (it is never silently "ok").
+ */
+export async function checkProviderMatch({ now = new Date(), days = 7, limit = 100 } = {}) {
+  const base = { id: 'R8', name: 'Provider match (Razorpay)' };
+  if (!razorpayGateway.isGatewayConfigured()) {
+    return { ...base, ok: true, skipped: true, reason: 'GATEWAY_NOT_CONFIGURED', mismatches: [] };
+  }
+  const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  const mismatches = [];
+  const errors = [];
+
+  const attempts = await PaymentAttempt.find({
+    status: 'captured',
+    captureSource: { $ne: 'migration' },
+    capturedAt: { $gte: since },
+  })
+    .select('_id razorpayPaymentId amountInPaise')
+    .limit(limit)
+    .lean();
+  for (const a of attempts) {
+    try {
+      const p = await razorpayGateway.fetchPayment(a.razorpayPaymentId);
+      if (p.status !== 'captured' && p.status !== 'refunded') {
+        mismatches.push({ paymentAttemptId: String(a._id), ours: 'captured', provider: p.status });
+      } else if (p.amount !== a.amountInPaise) {
+        mismatches.push({ paymentAttemptId: String(a._id), oursAmount: a.amountInPaise, providerAmount: p.amount });
+      }
+    } catch (err) {
+      errors.push({ paymentAttemptId: String(a._id), error: err.message });
+    }
+  }
+
+  const refunds = await Refund.find({
+    razorpayRefundId: { $exists: true },
+    status: { $in: ['processing', 'processed'] },
+    updatedAt: { $gte: since },
+  })
+    .select('_id razorpayRefundId status amountInPaise')
+    .limit(limit)
+    .lean();
+  for (const r of refunds) {
+    try {
+      const pr = await razorpayGateway.fetchRefund(r.razorpayRefundId);
+      if (pr.amount !== undefined && pr.amount !== r.amountInPaise) {
+        mismatches.push({ refundId: String(r._id), oursAmount: r.amountInPaise, providerAmount: pr.amount });
+      }
+      if (r.status === 'processed' && pr.status !== 'processed') {
+        mismatches.push({ refundId: String(r._id), ours: r.status, provider: pr.status });
+      }
+      if (r.status === 'processing' && pr.status === 'failed') {
+        mismatches.push({ refundId: String(r._id), ours: r.status, provider: pr.status });
+      }
+    } catch (err) {
+      errors.push({ refundId: String(r._id), error: err.message });
+    }
+  }
+
+  return {
+    ...base,
+    // Unreachable provider records are a failure too: we could not confirm them.
+    ok: mismatches.length === 0 && errors.length === 0,
+    checked: { payments: attempts.length, refunds: refunds.length, windowDays: days },
+    mismatches: [...mismatches, ...errors].slice(0, 50),
+  };
+}
+
 const ALL_CHECKS = {
   R1: checkTrialBalance,
   R2: checkEntriesBalanced,
@@ -315,11 +415,21 @@ const ALL_CHECKS = {
   R5: checkRefundPayable,
   R6: checkAccountingEquation,
   R7: checkCapturesAccounted,
+  R8: checkProviderMatch,
   R9: checkPayoutReserves,
 };
 
-export async function runReconciliation({ checks } = {}) {
-  const keys = checks && checks.length > 0 ? checks : Object.keys(ALL_CHECKS);
+// R8 calls the payment gateway once per sampled record, so it only runs when
+// asked for explicitly (nightly job, admin "provider check", or `checks=R8`).
+const DEFAULT_CHECKS = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R9'];
+
+export async function runReconciliation({ checks, includeProvider = false } = {}) {
+  const keys =
+    checks && checks.length > 0
+      ? checks
+      : includeProvider
+        ? [...DEFAULT_CHECKS.slice(0, 7), 'R8', 'R9']
+        : DEFAULT_CHECKS;
   const results = [];
   for (const k of keys) {
     const fn = ALL_CHECKS[k];
@@ -340,6 +450,7 @@ export async function rebuildProjection({ accountKey, adminId }) {
 
   return runInTransaction(async (session) => {
     const agg = await JournalEntry.aggregate([
+      { $match: { 'postings.accountKey': accountKey } },
       { $unwind: '$postings' },
       { $match: { 'postings.accountKey': accountKey } },
       { $group: { _id: '$postings.side', total: { $sum: '$postings.amountInPaise' } } },
