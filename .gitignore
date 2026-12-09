@@ -1,8 +1,23 @@
+# dependencies
 node_modules/
+
+# environment (never commit real secrets)
 .env
+.env.*
+!.env.example
+
+# build output
 dist/
 build/
-docs/
+coverage/
+
+# local data and generated reports
+server/.data/
+server/reports/
+
+# logs and OS files
 *.log
 .DS_Store
-info/
+
+# e2e client build
+client/dist-e2e/

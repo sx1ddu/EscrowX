@@ -1,0 +1,36 @@
+{
+  "name": "escrowx",
+  "version": "2.0.0",
+  "private": true,
+  "description": "EscrowX — escrow marketplace (React + Express + MongoDB) with a double-entry ledger",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "postinstall": "node scripts/install-apps.mjs",
+    "install:ci": "node scripts/install-apps.mjs --ci",
+    "dev": "concurrently --kill-others-on-fail --names api,web --prefix-colors cyan,magenta \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client",
+    "dev:worker": "npm run dev:worker --prefix server",
+    "dev:db": "npm run dev:db --prefix server",
+    "build": "npm run build --prefix client && npm run check --prefix server",
+    "start": "npm start --prefix server",
+    "start:worker": "npm run worker --prefix server",
+    "preview": "npm run preview --prefix client",
+    "test": "npm run test:all --prefix server && npm test --prefix client",
+    "test:server": "npm run test:all --prefix server",
+    "test:client": "npm test --prefix client",
+    "lint": "npm run lint --prefix server && npm run lint --prefix client",
+    "migrate": "npm run migrate:db --prefix server --",
+    "test:e2e": "node e2e/run.mjs",
+    "perf": "node perf/load.mjs"
+  },
+  "devDependencies": {
+    "autocannon": "^9.0.0",
+    "concurrently": "^10.1.0",
+    "playwright-core": "^1.66.0"
+  }
+}

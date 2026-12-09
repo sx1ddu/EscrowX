@@ -3,7 +3,7 @@ export default [
     ignores: ['node_modules/**', 'coverage/**'],
   },
   {
-    files: ['src/**/*.js', 'scripts/**/*.js', 'tests/**/*.js'],
+    files: ['src/**/*.js', 'scripts/**/*.js', 'scripts/**/*.mjs', 'tests/**/*.js'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',
@@ -16,6 +16,9 @@ export default [
         setInterval: 'readonly',
         clearInterval: 'readonly',
         URL: 'readonly',
+        setImmediate: 'readonly',
+        fetch: 'readonly',
+        AbortController: 'readonly',
       },
     },
     rules: {
