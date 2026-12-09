@@ -1,5 +1,6 @@
 # dependencies
 node_modules/
+docs/
 
 # environment (never commit real secrets)
 .env
