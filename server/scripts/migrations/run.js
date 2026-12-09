@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import mongoose from 'mongoose';
-import dotenv from 'dotenv';
+import { pathToFileURL } from 'node:url';
+import '../../src/config/loadEnv.js';
 import { createMigrationContext, runMigration } from './_framework.js';
 import M00 from './M-00.js';
 import M01 from './M-01.js';
@@ -20,7 +21,6 @@ import M13 from './M-13.js';
 import M05b from './M-05b.js';
 import M14 from './M-14.js';
 
-dotenv.config();
 
 export const CUTOVER_MIGRATIONS = [
   M00,
@@ -57,6 +57,17 @@ export function formatManualReconciliationMarkdown(items = []) {
   return `${lines.join('\n')}\n`;
 }
 
+/**
+ * Runs migrations in order.
+ *
+ * - dryRun: reports what would change; writes nothing except reports.
+ * - verify: re-checks already applied migrations.
+ * - apply:  for EACH migration, apply and then immediately verify it. A migration
+ *           only counts as done when its verify passes, and later migrations
+ *           depend on that (assertDependenciesSatisfied). The run stops at the
+ *           first failed verify, so a partial cutover never continues blindly.
+ *           Re-running after a fix resumes safely: every apply is idempotent.
+ */
 export async function runAllMigrations({
   mode = 'dryRun',
   only,
@@ -66,17 +77,33 @@ export async function runAllMigrations({
   mongooseInstance = mongoose,
 } = {}) {
   const list = includeM14 ? ALL_MIGRATIONS : CUTOVER_MIGRATIONS;
-  const targets = only ? list.filter((m) => m.id === only) : list;
+  const targets = only ? ALL_MIGRATIONS.filter((m) => m.id === only) : list;
   if (targets.length === 0) {
     throw new Error(`No matching migration found for --only ${only}`);
+  }
+  if (mode === 'apply' && process.env.FINANCIAL_MAINTENANCE !== 'true') {
+    throw new Error(
+      'Refusing to apply migrations: set FINANCIAL_MAINTENANCE=true for the API, worker and this runner first'
+    );
   }
 
   const ctx = await createMigrationContext({ mongoose: mongooseInstance, options, reportsDir });
   const results = [];
+  let stoppedAt = null;
 
   for (const migration of targets) {
-    const res = await runMigration(migration, mode, ctx);
-    results.push({ id: migration.id, result: res });
+    if (mode === 'apply') {
+      const applied = await runMigration(migration, 'apply', ctx);
+      const verified = await runMigration(migration, 'verify', ctx);
+      results.push({ id: migration.id, result: applied, verify: verified });
+      if (!verified?.ok) {
+        stoppedAt = migration.id;
+        break;
+      }
+    } else {
+      const res = await runMigration(migration, mode, ctx);
+      results.push({ id: migration.id, result: res });
+    }
   }
 
   if (reportsDir) {
@@ -88,7 +115,7 @@ export async function runAllMigrations({
     );
   }
 
-  return { results, manualItems: ctx.manualItems };
+  return { ok: stoppedAt === null, stoppedAt, results, manualItems: ctx.manualItems };
 }
 
 function parseCliArgs(argv) {
@@ -104,18 +131,24 @@ function parseCliArgs(argv) {
     else if (a === '--backup-path') args.options.backupPath = argv[++i];
     else if (a === '--from-csv') args.options.fromCsv = argv[++i];
     else if (a === '--report') args.reportOut = argv[++i];
+    else if (a === '--soak-days') args.options.soakDays = Number(argv[++i]);
   }
   return args;
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/')}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const parsed = parseCliArgs(process.argv.slice(2));
   const uri = process.env.MONGO_URI;
   if (!uri) {
     console.error('MONGO_URI must be set');
     process.exit(1);
   }
-  await mongoose.connect(uri, { appName: 'escrowx-migrate' });
+  // Use the same database as the API (DB_NAME), not whatever the URI path says.
+  await mongoose.connect(uri, {
+    dbName: process.env.DB_NAME || 'escrowx',
+    appName: 'escrowx-migrate',
+  });
+  let exitCode = 0;
   try {
     const summary = await runAllMigrations({
       mode: parsed.mode,
@@ -128,7 +161,15 @@ if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/')}`) {
       fs.writeFileSync(parsed.reportOut, JSON.stringify(summary, null, 2), 'utf8');
     }
     console.log(JSON.stringify(summary, null, 2));
+    if (!summary.ok) {
+      console.error(`Migration run stopped: ${summary.stoppedAt} failed verification. See reports/.`);
+      exitCode = 2;
+    }
+  } catch (err) {
+    console.error(`Migration run failed: ${err.message}`);
+    exitCode = 1;
   } finally {
     await mongoose.disconnect();
   }
+  process.exit(exitCode);
 }

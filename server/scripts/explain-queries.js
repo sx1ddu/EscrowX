@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../src/config/loadEnv.js';
 import mongoose from 'mongoose';
 import Order from '../src/models/order.model.js';
 import Product from '../src/models/product.model.js';

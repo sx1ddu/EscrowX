@@ -1,4 +1,15 @@
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+
+/**
+ * Embedded v1 messages without their own _id get a deterministic id derived from
+ * the chat id and the message's position, so re-running the migration (or
+ * resuming after a crash) inserts nothing twice.
+ */
+function deterministicMessageId(chatId, index) {
+  const hex = crypto.createHash('sha256').update(`m12:${chatId}:${index}`).digest('hex').slice(0, 24);
+  return new mongoose.Types.ObjectId(hex);
+}
 
 function makeParticipantsKey(participants = []) {
   return participants
@@ -30,8 +41,8 @@ export default {
     for (const c of chats) {
       const updates = { participantsKey: makeParticipantsKey(c.participants) };
       if (Array.isArray(c.messages) && c.messages.length > 0) {
-        const docs = c.messages.map((m) => ({
-          _id: m._id || new mongoose.Types.ObjectId(),
+        const docs = c.messages.map((m, index) => ({
+          _id: m._id || deterministicMessageId(c._id, index),
           chat: c._id,
           sender: m.sender || null,
           content: m.content || '',
@@ -67,8 +78,11 @@ export default {
     const failures = [];
     for (const c of chats) {
       if (Array.isArray(c.messages)) {
-        const cnt = await messagesCol.countDocuments({ chat: c._id });
-        if (cnt < c.messages.length) {
+        // Every embedded message must exist exactly once under its migrated id
+        // (new v2 messages in the same chat are ignored by this check).
+        const ids = c.messages.map((m, index) => m._id || deterministicMessageId(c._id, index));
+        const cnt = await messagesCol.countDocuments({ _id: { $in: ids }, chat: c._id });
+        if (cnt !== c.messages.length) {
           failures.push({
             chatId: String(c._id),
             expected: c.messages.length,

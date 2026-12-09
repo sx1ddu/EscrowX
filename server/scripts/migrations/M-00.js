@@ -2,7 +2,7 @@ import fs from 'node:fs';
 
 export default {
   id: 'M-00',
-  description: 'Preflight checks: replica set, encryption key, backup file, no concurrent v1 processes',
+  description: 'Preflight checks: replica set, encryption key, backup file, financial maintenance enabled',
   dependsOn: [],
 
   async dryRun(ctx) {
@@ -32,7 +32,15 @@ export default {
         anomalies.push({ code: 'INVALID_BACKUP_ARCHIVE', backupPath: ctx.config.backupPath });
       }
     } else {
-      checks.backupValid = 'skipped_in_test_or_dry_run';
+      checks.backupValid = false;
+      anomalies.push({ code: 'MISSING_BACKUP_PATH' });
+    }
+
+    // The API and worker must be in maintenance so no order, refund or payout
+    // changes while balances are being migrated.
+    checks.financialMaintenance = process.env.FINANCIAL_MAINTENANCE === 'true';
+    if (!checks.financialMaintenance) {
+      anomalies.push({ code: 'MAINTENANCE_NOT_ENABLED' });
     }
 
     const collections = await ctx.db.listCollections().toArray();
@@ -48,7 +56,8 @@ export default {
 
   async apply(ctx) {
     const res = await this.dryRun(ctx);
-    if (res.anomalies.some((a) => ['NO_REPLICA_SET', 'INVALID_BACKUP_ARCHIVE'].includes(a.code))) {
+    const blocking = ['NO_REPLICA_SET', 'INVALID_BACKUP_ARCHIVE', 'MISSING_BACKUP_PATH', 'MAINTENANCE_NOT_ENABLED'];
+    if (res.anomalies.some((a) => blocking.includes(a.code))) {
       throw new Error(`M-00 preflight failed: ${JSON.stringify(res.anomalies)}`);
     }
     return res;
@@ -57,7 +66,13 @@ export default {
   async verify(ctx) {
     const res = await this.dryRun(ctx);
     const failures = res.anomalies.filter((a) =>
-      ['NO_REPLICA_SET', 'MISSING_BANK_ENCRYPTION_KEY', 'INVALID_BACKUP_ARCHIVE'].includes(a.code)
+      [
+        'NO_REPLICA_SET',
+        'MISSING_BANK_ENCRYPTION_KEY',
+        'INVALID_BACKUP_ARCHIVE',
+        'MISSING_BACKUP_PATH',
+        'MAINTENANCE_NOT_ENABLED',
+      ].includes(a.code)
     );
     return { ok: failures.length === 0, failures };
   },

@@ -49,6 +49,7 @@ export async function createMigrationContext({
       acceptSubpaise: Boolean(options.acceptSubpaise),
       backupPath: options.backupPath || null,
       fromCsv: options.fromCsv || null,
+      soakDays: options.soakDays !== undefined ? Number(options.soakDays) : 7,
       operator: options.operator || process.env.USER || process.env.USERNAME || 'operator',
       gitSha: process.env.GIT_SHA || 'local',
       shipByMs: Number(process.env.SHIP_BY_DAYS || 5) * 24 * 60 * 60 * 1000,

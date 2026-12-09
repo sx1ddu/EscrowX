@@ -1,3 +1,4 @@
+import * as ReconciliationService from '../../src/services/reconciliation.service.js';
 import crypto from 'node:crypto';
 import { encryptField, decryptField, sha256Hex } from '../../src/utils/crypto.js';
 import { convertRupeesSafely } from './_framework.js';
@@ -76,6 +77,12 @@ export default {
       } catch {
         failures.push({ code: 'DECRYPT_FAILED', id: String(doc._id) });
       }
+    }
+    // Payout amounts are in paise now, so open v1 payouts must match the
+    // reserves M-08 posted for them.
+    const recon = await ReconciliationService.runReconciliation({ checks: ['R9'] });
+    for (const check of recon.checks) {
+      if (!check.ok) failures.push({ code: 'PAYOUT_RESERVE_MISMATCH', mismatches: check.mismatches });
     }
     return { ok: failures.length === 0, failures };
   },
