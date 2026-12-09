@@ -1,23 +1,29 @@
 import mongoose from 'mongoose';
 
-const messageSchema = new mongoose.Schema({
-  sender:    { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  content:   { type: String, trim: true },
-  type:      { type: String, enum: ['text','image','file','system'], default: 'text' },
-  fileUrl:   String,
-  isRead:    { type: Boolean, default: false },
-  readAt:    Date,
-}, { timestamps: true });
+const chatSchema = new mongoose.Schema(
+  {
+    participants: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+      validate: {
+        validator: (arr) => Array.isArray(arr) && arr.length === 2,
+        message: 'Chat must have exactly 2 participants',
+      },
+    },
+    participantsKey: { type: String, required: true },
+    product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
+    order: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
+    lastMessage: {
+      content: { type: String, maxLength: 200 },
+      sender: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      at: Date,
+    },
+    isBlocked: { type: Boolean, default: false },
+    blockedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  },
+  { timestamps: true }
+);
 
-const chatSchema = new mongoose.Schema({
-  participants: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
-  product:      { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
-  order:        { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
-  messages:     [messageSchema],
-  lastMessage:  { content: String, sender: mongoose.Schema.Types.ObjectId, at: Date },
-  isBlocked:    { type: Boolean, default: false },
-}, { timestamps: true });
-
-chatSchema.index({ participants: 1 });
+chatSchema.index({ participants: 1, updatedAt: -1 });
+chatSchema.index({ participantsKey: 1, product: 1 }, { unique: true });
 
 export default mongoose.model('Chat', chatSchema);

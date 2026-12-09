@@ -1,10 +1,66 @@
 import { Server } from 'socket.io';
+import { z } from 'zod';
 import { verifyAccessToken } from '../utils/jwt.js';
+import User from '../models/user.model.js';
 import Chat from '../models/chat.model.js';
 import logger from '../utils/logger.js';
+import { objectId } from '../validators/common.js';
 
 let io;
-const onlineUsers = new Map(); // userId -> socketId
+
+const chatIdPayload = z.union([
+  objectId,
+  z.object({ chatId: objectId }).passthrough(),
+]);
+
+const typingPayload = z
+  .object({
+    chatId: objectId,
+  })
+  .passthrough();
+
+const BUCKET_CAPACITY = 20;
+const BUCKET_WINDOW_MS = 10_000;
+const MAX_VIOLATIONS = 3;
+
+function attachRateLimitGuard(socket) {
+  let tokens = BUCKET_CAPACITY;
+  let lastRefill = Date.now();
+  let violations = 0;
+
+  return function consumeToken() {
+    const now = Date.now();
+    const elapsed = now - lastRefill;
+    if (elapsed >= BUCKET_WINDOW_MS) {
+      tokens = BUCKET_CAPACITY;
+      lastRefill = now;
+    }
+    if (tokens > 0) {
+      tokens -= 1;
+      return true;
+    }
+    violations += 1;
+    if (violations >= MAX_VIOLATIONS) {
+      logger.warn(`Socket rate limit exceeded (${violations} violations), disconnecting`, {
+        userId: socket.userId,
+      });
+      socket.disconnect(true);
+    }
+    return false;
+  };
+}
+
+function withEventGuard(socket, consumeToken, schema, handler) {
+  return async (payload) => {
+    if (!consumeToken()) return;
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) {
+      socket.emit('ERROR', { code: 'VALIDATION_ERROR', message: 'Invalid socket payload.' });
+      return;
+    }
+    await handler(parsed.data);
+  };
+}
 
 export const initSocket = (server) => {
   io = new Server(server, {
@@ -12,74 +68,111 @@ export const initSocket = (server) => {
     pingTimeout: 60000,
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
-      if (!token) return next(new Error('Authentication required.'));
+      if (!token) return next(new Error('UNAUTHORIZED'));
+
       const decoded = verifyAccessToken(token);
+      const user = await User.findById(decoded.id)
+        .select('role isBanned tokenVersion')
+        .lean();
+
+      if (!user) return next(new Error('UNAUTHORIZED'));
+      if (user.isBanned) return next(new Error('ACCOUNT_BANNED'));
+      if (decoded.tv !== undefined && (user.tokenVersion ?? 0) !== decoded.tv) {
+        return next(new Error('SESSION_REVOKED'));
+      }
+
       socket.userId = decoded.id;
-      next();
-    } catch {
-      next(new Error('Invalid token.'));
+      socket.data.userId = decoded.id;
+      socket.data.role = user.role;
+      socket.data.tokenExpMs = decoded.exp ? decoded.exp * 1000 : null;
+      return next();
+    } catch (err) {
+      if (err?.name === 'TokenExpiredError') {
+        return next(new Error('TOKEN_EXPIRED'));
+      }
+      return next(new Error('UNAUTHORIZED'));
     }
   });
 
   io.on('connection', (socket) => {
     const userId = socket.userId;
-    onlineUsers.set(userId, socket.id);
-    logger.info(`🔌 Socket connected: ${userId}`);
+    const consumeToken = attachRateLimitGuard(socket);
+    logger.info(`Socket connected: ${userId}`);
 
-    // Join personal room for private notifications
-    socket.join(userId);
+    socket.join(`user:${userId}`);
+    if (socket.data.role === 'admin') {
+      socket.join('role:admin');
+    }
 
-    // Join chat room with participant authorization
-    socket.on('JOIN_CHAT', async (chatId) => {
-      try {
-        if (!chatId) return;
-        const chat = await Chat.findById(chatId).select('participants isBlocked');
-        if (!chat || chat.isBlocked) return;
+    let expiryTimer = null;
+    if (socket.data.tokenExpMs) {
+      const delayMs = Math.max(0, socket.data.tokenExpMs - Date.now());
+      expiryTimer = setTimeout(() => {
+        socket.emit('TOKEN_EXPIRED', { reason: 'Access token expired' });
+        socket.disconnect(true);
+      }, delayMs);
+      expiryTimer.unref?.();
+    }
 
-        const isMember = chat.participants.some(p => p.toString() === userId.toString());
-        if (isMember) {
-          socket.join(`chat:${chatId}`);
+    socket.on(
+      'JOIN_CHAT',
+      withEventGuard(socket, consumeToken, chatIdPayload, async (data) => {
+        const chatId = typeof data === 'string' ? data : data.chatId;
+        try {
+          const chat = await Chat.findById(chatId).select('participants isBlocked');
+          if (!chat || chat.isBlocked) return;
+
+          const isMember = chat.participants.some((p) => p.toString() === userId.toString());
+          if (isMember) {
+            socket.join(`chat:${chatId}`);
+          }
+        } catch (err) {
+          logger.error(`Error in JOIN_CHAT for ${chatId}: ${err.message}`);
         }
-      } catch (err) {
-        logger.error(`Error in JOIN_CHAT for ${chatId}:`, err);
-      }
-    });
+      })
+    );
 
-    socket.on('LEAVE_CHAT', (chatId) => {
-      if (chatId) socket.leave(`chat:${chatId}`);
-    });
+    socket.on(
+      'LEAVE_CHAT',
+      withEventGuard(socket, consumeToken, chatIdPayload, async (data) => {
+        const chatId = typeof data === 'string' ? data : data.chatId;
+        socket.leave(`chat:${chatId}`);
+      })
+    );
 
-    // Real-time message
-    socket.on('SEND_MESSAGE', async (data) => {
-      const { chatId, message } = data;
-      io.to(`chat:${chatId}`).emit('NEW_MESSAGE', { chatId, message });
-    });
-
-    // Typing indicator
-    socket.on('TYPING', ({ chatId, userId }) => {
-      socket.to(`chat:${chatId}`).emit('USER_TYPING', { chatId, userId });
-    });
+    socket.on(
+      'TYPING',
+      withEventGuard(socket, consumeToken, typingPayload, async ({ chatId }) => {
+        const room = `chat:${chatId}`;
+        if (!socket.rooms.has(room)) return;
+        socket.to(room).emit('USER_TYPING', { userId, chatId });
+      })
+    );
 
     socket.on('disconnect', () => {
-      onlineUsers.delete(userId);
-      logger.info(`🔌 Socket disconnected: ${userId}`);
+      if (expiryTimer) {
+        clearTimeout(expiryTimer);
+        expiryTimer = null;
+      }
     });
   });
 
   return io;
 };
 
-// Notify specific user
 export const notifyUser = (userId, event, data) => {
-  if (io) io.to(userId).emit(event, data);
+  if (io) io.to(`user:${userId}`).emit(event, data);
 };
 
-// Broadcast to chat room
 export const broadcastToChat = (chatId, event, data) => {
   if (io) io.to(`chat:${chatId}`).emit(event, data);
+};
+
+export const disconnectUser = (userId) => {
+  if (io) io.in(`user:${userId}`).disconnectSockets(true);
 };
 
 export const getIO = () => io;
