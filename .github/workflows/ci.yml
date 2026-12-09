@@ -1,0 +1,45 @@
+name: EscrowX CI
+
+on:
+  push:
+    branches: [main, redesign/*]
+  pull_request:
+    branches: [main]
+
+jobs:
+  server:
+    name: Server Lint & Test Suite
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:all
+        env:
+          NODE_ENV: test
+
+  client:
+    name: Client Lint, Test & Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
