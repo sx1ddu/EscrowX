@@ -1,14 +1,87 @@
-import winston from  'winston';
+import winston from 'winston';
+import crypto from 'node:crypto';
+import { getRequestContext } from '../middlewares/requestId.js';
 
-const logger =  winston.createLogger({
-    level: process.env.NODE_ENV === 'production'?'warn':'debug',
-    format: winston.format.combine(
-        winston.format.timestamp(),
-        winston.format.colorize(),
-        winston.format.printf(({timestamp,level,message})=>
-            `[${timestamp}] ${level}:${message}`
-        )
-    ),
-    transports: [new winston.transports.Console()],
+export const REDACTED_KEYS = new Set([
+  'password',
+  'newpassword',
+  'otp',
+  'code',
+  'codehash',
+  'accesstoken',
+  'refreshtoken',
+  'authorization',
+  'cookie',
+  'accountnumber',
+  'accountnumberenc',
+  'ifsc',
+  'ifsccode',
+  'holdername',
+  'accountholdername',
+  'razorpay_signature',
+  'x-razorpay-signature',
+  'keysecret',
+  'secret',
+]);
+
+export function hashEmail(email) {
+  if (!email) return undefined;
+  return crypto
+    .createHash('sha256')
+    .update(String(email).trim().toLowerCase())
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export function redact(value, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
+  if (typeof value !== 'object') return value;
+  if (value instanceof Date) return value.toISOString();
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redact(item, seen));
+  }
+
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    const lower = k.toLowerCase();
+    if (REDACTED_KEYS.has(lower)) {
+      out[k] = '[REDACTED]';
+    } else if (lower === 'email' && typeof v === 'string') {
+      out.emailHash = hashEmail(v);
+    } else {
+      out[k] = redact(v, seen);
+    }
+  }
+  return out;
+}
+
+const injectContextAndRedact = winston.format((info) => {
+  const ctx = getRequestContext();
+  const redacted = redact(info);
+  if (ctx.requestId && !redacted.requestId) redacted.requestId = ctx.requestId;
+  if (ctx.actorId && !redacted.actorId) redacted.actorId = ctx.actorId;
+  return redacted;
 });
+
+const isProd = process.env.NODE_ENV === 'production';
+
+const logger = winston.createLogger({
+  level: process.env.LOG_LEVEL || (isProd ? 'info' : 'debug'),
+  format: winston.format.combine(
+    winston.format.timestamp(),
+    injectContextAndRedact(),
+    isProd
+      ? winston.format.json()
+      : winston.format.printf(({ timestamp, level, message, requestId, ...meta }) => {
+          const reqPart = requestId ? `[${requestId}] ` : '';
+          const metaStr = Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : '';
+          return `[${timestamp}] ${level}:${reqPart}${message}${metaStr}`;
+        })
+  ),
+  transports: [new winston.transports.Console({ silent: process.env.NODE_ENV === 'test' && !process.env.DEBUG_LOGS })],
+});
+
 export default logger;
